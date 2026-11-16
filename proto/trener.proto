@@ -1,0 +1,115 @@
+// gRPC storitev Pametnega trenerja: dostop do uporabnikov, vaj in treningov
+// (podatki iz data/*.xml). Python kodo generiramo z:
+//   python -m grpc_tools.protoc -Iproto --python_out=. --grpc_python_out=. proto/trener.proto
+syntax = "proto3";
+
+package trener;
+
+// ---------- podatkovni tipi ----------
+
+message Uporabnik {
+  string id = 1;
+  string ime = 2;
+  string priimek = 3;
+  string email = 4;              // prazno, če manjka
+  string datum_registracije = 5; // YYYY-MM-DD
+  string cilj = 6;
+  double teza = 7;
+}
+
+message Vaja {
+  string id = 1;
+  string ime = 2;
+  string misicna_skupina = 3;
+  string oprema = 4;
+  int32 tezavnost = 5;           // 1-5
+  string opis = 6;
+}
+
+message Trening {
+  string id = 1;
+  string datum = 2;              // YYYY-MM-DD
+  string uporabnik_id = 3;
+  string uporabnik = 4;          // ime in priimek
+  Vaja vaja = 5;
+  int32 serije = 6;
+  int32 ponovitve = 7;
+  optional double teza_bremena = 8; // ni nastavljeno pri vajah z lastno težo
+  int32 trajanje_min = 9;
+}
+
+// ---------- zahtevki ----------
+
+message SeznamUporabnikovZahtevek {}
+
+message SeznamVajZahtevek {
+  string misicna_skupina = 1;    // prazno = vse
+  string oprema = 2;             // prazno = vse
+}
+
+message TreningiZahtevek {
+  string uporabnik_id = 1;       // prazno = vsi
+  string misicna_skupina = 2;
+  string od = 3;                 // YYYY-MM-DD, prazno = brez meje
+  string do = 4;
+}
+
+message StatistikaZahtevek {
+  string uporabnik_id = 1;
+}
+
+message SpremljanjeZahtevek {
+  string uporabnik_id = 1;       // prazno = vsi
+  int32 zamik_ms = 2;            // premor med sporočili (0 = privzeto 600 ms)
+}
+
+// ---------- odgovori ----------
+
+message SeznamUporabnikovOdgovor {
+  repeated Uporabnik uporabniki = 1;
+}
+
+message SeznamVajOdgovor {
+  repeated Vaja vaje = 1;
+}
+
+message TreningiOdgovor {
+  repeated Trening treningi = 1;
+  int32 stevilo = 2;
+}
+
+message VolumenSkupine {
+  string misicna_skupina = 1;
+  double volumen_kg = 2;
+}
+
+message StatistikaOdgovor {
+  Uporabnik uporabnik = 1;
+  int32 stevilo_treningov = 2;
+  int32 skupaj_minut = 3;
+  double skupni_volumen_kg = 4;  // serije x ponovitve x teža
+  double najvecja_teza = 5;
+  string najljubsa_vaja = 6;
+  repeated VolumenSkupine po_skupinah = 7;
+}
+
+// Eno sporočilo toka: trening in sprotni seštevki do tega trenutka.
+message NapredekTreninga {
+  Trening trening = 1;
+  int32 zaporedna = 2;
+  int32 skupaj = 3;
+  double sprotni_volumen_kg = 4;
+  int32 sprotne_minute = 5;
+}
+
+// ---------- storitev ----------
+
+service PametniTrener {
+  // preprosti RPC klici
+  rpc SeznamUporabnikov (SeznamUporabnikovZahtevek) returns (SeznamUporabnikovOdgovor) {}
+  rpc SeznamVaj (SeznamVajZahtevek) returns (SeznamVajOdgovor) {}
+  rpc Treningi (TreningiZahtevek) returns (TreningiOdgovor) {}
+  rpc Statistika (StatistikaZahtevek) returns (StatistikaOdgovor) {}
+  // pretakanje na strani strežnika: treningi eden za drugim s sprotnimi seštevki
+  rpc SpremljajTreninge (SpremljanjeZahtevek) returns (stream NapredekTreninga) {}
+}

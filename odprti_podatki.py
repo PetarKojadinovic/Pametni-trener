@@ -10,6 +10,7 @@ Zagon:  python odprti_podatki.py        nato odpri http://localhost:8000
 import argparse
 import json
 import pathlib
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -196,11 +197,17 @@ def zberi_podatke():
     }
 
 
+# statusne kode gRPC -> HTTP za most /api/grpc/
+_HTTP_ZA_GRPC = {"NOT_FOUND": 404, "INVALID_ARGUMENT": 400, "UNAVAILABLE": 503, "DEADLINE_EXCEEDED": 504}
+
+
 class Obdelovalec(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(SPLET), **kwargs)
 
     def do_GET(self):
+        if self.path.startswith("/api/grpc/"):
+            return self._grpc()
         if self.path.split("?")[0] != "/api/podatki":
             return super().do_GET()
         try:
@@ -235,6 +242,66 @@ class Obdelovalec(SimpleHTTPRequestHandler):
         except Exception as napaka:  # NapakaLLM, manjkajoč paket ...
             telo, status = json.dumps({"napaka": str(napaka)}, ensure_ascii=False).encode("utf-8"), 502
         self._poslji_json(telo, status)
+
+    def _grpc(self):
+        """GET /api/grpc/<klic>?...: brskalnik -> (HTTP/JSON) -> ta strežnik -> (gRPC) -> grpc_streznik.py."""
+        import grpc
+        import grpc_odjemalec
+
+        pot, _, poizvedba = self.path.partition("?")
+        klic = pot.removeprefix("/api/grpc/")
+        q = {k: v[0] for k, v in urllib.parse.parse_qs(poizvedba).items()}
+        odjemalec = grpc_odjemalec.Odjemalec()
+        try:
+            if klic == "spremljaj":
+                return self._grpc_tok(odjemalec, q)
+            if klic == "uporabniki":
+                odgovor = odjemalec.uporabniki()
+            elif klic == "vaje":
+                odgovor = odjemalec.vaje(q.get("skupina", ""), q.get("oprema", ""))
+            elif klic == "treningi":
+                odgovor = odjemalec.treningi(q.get("uporabnik", ""), q.get("skupina", ""),
+                                             q.get("od", ""), q.get("do", ""))
+            elif klic == "statistika":
+                odgovor = odjemalec.statistika(q.get("uporabnik", ""))
+            else:
+                self.send_error(404)
+                return
+            telo, status = grpc_odjemalec.v_slovar(odgovor), 200
+        except grpc.RpcError as napaka:
+            telo, status = {"napaka": napaka.details(), "koda": napaka.code().name}, _HTTP_ZA_GRPC.get(
+                napaka.code().name, 502)
+        finally:
+            odjemalec.zapri()
+        self._poslji_json(json.dumps(telo, ensure_ascii=False).encode("utf-8"), status)
+
+    def _grpc_tok(self, odjemalec, q):
+        """Tok gRPC SpremljajTreninge posreduje brskalniku kot Server-Sent Events."""
+        import grpc
+        import grpc_odjemalec
+
+        try:
+            zamik = int(q.get("zamik", 0))
+        except ValueError:
+            zamik = 0
+        tok = odjemalec.spremljaj(q.get("uporabnik", ""), zamik)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+        def dogodek(ime, podatki):
+            self.wfile.write(f"event: {ime}\ndata: {json.dumps(podatki, ensure_ascii=False)}\n\n".encode("utf-8"))
+            self.wfile.flush()
+
+        try:
+            for sporocilo in tok:
+                dogodek("napredek", grpc_odjemalec.v_slovar(sporocilo))
+            dogodek("konec", {})
+        except grpc.RpcError as napaka:
+            dogodek("napaka", {"napaka": napaka.details(), "koda": napaka.code().name})
+        except (BrokenPipeError, ConnectionResetError):  # uporabnik je zaprl stran ali ustavil tok
+            tok.cancel()
 
     def _poslji_json(self, telo, status):
         self.send_response(status)

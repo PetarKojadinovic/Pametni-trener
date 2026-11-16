@@ -22,6 +22,12 @@ web/index.html     stran z grafi (Chart.js)
 llm_nacrt.py       načrt vadbe z LLM (Claude API, strukturiran JSON)
 test_llm_nacrt.py  preizkusi prompta in deserializacije (brez omrežja)
 web/nacrt.html     obrazec in prikaz načrta vadbe
+proto/trener.proto definicija gRPC storitve PametniTrener (proto3)
+trener_pb2*.py     koda, generirana iz trener.proto (sporočila in nastavka)
+grpc_streznik.py   gRPC strežnik (podatki iz data/*.xml)
+grpc_odjemalec.py  gRPC odjemalec (konzola in most za spletno aplikacijo)
+test_grpc.py       preizkusi gRPC storitve (strežnik v istem procesu)
+web/grpc.html      prikaz treningov prek gRPC, tok v realnem času
 data/px/           zadnje prenesene datoteke PX (rezerva, če SI-STAT ni dosegljiv)
 primer_izhoda/
   filtrirano.json  primer izvoza v JSON
@@ -195,4 +201,60 @@ Preizkusi (brez klica API, z lažnim odjemalcem):
 
 ```
 python -m unittest -v test_llm_nacrt
+```
+
+## Povezava gRPC (`proto/trener.proto`, `grpc_streznik.py`, `web/grpc.html`)
+
+Podatki o uporabnikih, vajah in treningih (`data/*.xml`) se med strežnikom in aplikacijo prenašajo prek **gRPC**. Sporočila so binarno serializirana s **protocol buffers** (proto3).
+
+```
+brskalnik (grpc.html) --HTTP/JSON, SSE--> odprti_podatki.py (gRPC odjemalec) --gRPC/HTTP2--> grpc_streznik.py --> data/*.xml
+```
+
+Brskalnik ne more neposredno pošiljati okvirjev gRPC (HTTP/2 trailerji), zato je spletno zaledje gRPC odjemalec: odgovor pretvori v JSON (`MessageToDict`), tok pa posreduje kot Server-Sent Events.
+
+**Storitev `PametniTrener`** (1 service, 5 RPC klicev):
+
+| RPC | Tip | Zahtevek → odgovor | Kaj vrne |
+|---|---|---|---|
+| `SeznamUporabnikov` | preprost | `SeznamUporabnikovZahtevek` → `SeznamUporabnikovOdgovor` | vse uporabnike |
+| `SeznamVaj` | preprost | `SeznamVajZahtevek` (skupina, oprema) → `SeznamVajOdgovor` | filtrirane vaje |
+| `Treningi` | preprost | `TreningiZahtevek` (uporabnik, skupina, od, do) → `TreningiOdgovor` | treninge z vajo in uporabnikom |
+| `Statistika` | preprost | `StatistikaZahtevek` (uporabnik) → `StatistikaOdgovor` | število, minute, volumen, največja teža, volumen po skupinah |
+| `SpremljajTreninge` | **pretakanje na strani strežnika** | `SpremljanjeZahtevek` (uporabnik, zamik) → `stream NapredekTreninga` | treninge enega za drugim s sprotnimi seštevki |
+
+Podatkovna sporočila: `Uporabnik`, `Vaja`, `Trening` (vsebuje `Vaja`; `teza_bremena` je `optional`, ker ga vaje z lastno težo nimajo), `VolumenSkupine`, `NapredekTreninga`. Napake se vrnejo s statusi gRPC (`NOT_FOUND` za neznanega uporabnika, `INVALID_ARGUMENT` za neveljaven datum), most jih preslika v HTTP 404/400, nedosegljiv strežnik pa v 503.
+
+**Stran `web/grpc.html`** ob izbiri uporabnika, mišične skupine ali obdobja pokliče ustrezen RPC in tabelo takoj osveži; pri vsakem klicu je izpisan čas odgovora. Gumb »Predvajaj v živo« odpre tok `SpremljajTreninge`: vsak prejeti trening se doda v tabelo, sproti se posodobijo napredek, volumen in trajanje. Tok lahko kadarkoli ustavimo; strežnik takrat preneha pošiljati (`context.is_active()`).
+
+Generiranje kode iz `.proto` (generirane datoteke so že v repozitoriju, ponovno samo ob spremembi):
+
+```
+python -m grpc_tools.protoc -Iproto --python_out=. --pyi_out=. --grpc_python_out=. proto/trener.proto
+```
+
+Zagon (dva terminala):
+
+```
+pip install -r requirements.txt
+python grpc_streznik.py                 # gRPC na 127.0.0.1:50051
+python odprti_podatki.py                # nato http://localhost:8000/grpc.html
+```
+
+Odjemalec v konzoli:
+
+```
+python grpc_odjemalec.py uporabniki
+python grpc_odjemalec.py vaje --skupina noge
+python grpc_odjemalec.py treningi --uporabnik u01 --od 2026-09-01
+python grpc_odjemalec.py statistika u01
+python grpc_odjemalec.py spremljaj --uporabnik u01 --zamik 300
+```
+
+Naslov strežnika spremenimo z okoljsko spremenljivko `PAMETNI_GRPC` (privzeto `127.0.0.1:50051`).
+
+Preizkusi (strežnik se zažene v istem procesu na prostih vratih):
+
+```
+python -m unittest -v test_grpc
 ```

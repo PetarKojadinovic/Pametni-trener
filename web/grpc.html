@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="sl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pametni trener – treningi prek gRPC</title>
+<style>
+  :root { --bg:#f5f6f8; --kartica:#fff; --besedilo:#1d2330; --sivo:#6b7280; --rob:#e3e6eb; --poudarek:#2563eb; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--besedilo); }
+  header, main { max-width:1100px; margin:auto; padding:16px; }
+  header { padding-top:24px; }
+  h1 { margin:0 0 4px; font-size:1.5rem; }
+  h2 { font-size:1.1rem; margin:0 0 8px; }
+  header p { margin:0; color:var(--sivo); }
+  .kartica { background:var(--kartica); border:1px solid var(--rob); border-radius:10px; padding:16px; margin-bottom:16px; min-width:0; }
+  .filtri { display:flex; flex-wrap:wrap; gap:12px; align-items:flex-end; }
+  label { display:flex; flex-direction:column; gap:4px; font-size:.875rem; color:var(--sivo); }
+  input, select, button { font:inherit; padding:6px 10px; border:1px solid var(--rob); border-radius:6px; background:#fff; color:var(--besedilo); }
+  button { background:var(--poudarek); color:#fff; border-color:var(--poudarek); cursor:pointer; }
+  button.drugotno { background:#fff; color:var(--poudarek); }
+  button:disabled { opacity:.6; cursor:default; }
+  #stanje { color:var(--sivo); font-size:.875rem; margin-top:10px; }
+  #stanje.napaka { color:#b91c1c; }
+  .mreza { display:grid; gap:16px; grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr)); }
+  .kazalniki { display:grid; gap:8px; grid-template-columns:repeat(auto-fit,minmax(120px,1fr)); margin-bottom:12px; }
+  .kazalnik { background:var(--bg); border-radius:8px; padding:8px 10px; }
+  .kazalnik b { display:block; font-size:1.25rem; }
+  .kazalnik span { color:var(--sivo); font-size:.8rem; }
+  .vrstica-graf { display:grid; grid-template-columns:80px 1fr 70px; gap:8px; align-items:center; font-size:.85rem; margin:4px 0; }
+  .stolpec { height:12px; background:var(--poudarek); border-radius:3px; transition:width .3s; }
+  .tabela { overflow-x:auto; }
+  table { width:100%; border-collapse:collapse; font-size:.85rem; }
+  td, th { text-align:left; padding:6px 4px; border-bottom:1px solid var(--rob); white-space:nowrap; }
+  tr.nova { animation:pojav 1s ease-out; }
+  @keyframes pojav { from { background:#dbeafe; } to { background:transparent; } }
+  progress { width:100%; height:10px; }
+  .sivo { color:var(--sivo); font-size:.85rem; }
+  a { color:var(--poudarek); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Treningi prek gRPC</h1>
+  <p>Stran kliče zaledje, to pa gRPC storitev <code>PametniTrener</code> (protocol buffers). Tok treningov se prikazuje sproti, sporočilo za sporočilom. <a href="index.html">← Statistika SURS</a></p>
+</header>
+
+<main>
+  <section class="kartica">
+    <div class="filtri">
+      <label>Uporabnik<select id="uporabnik"><option value="">vsi uporabniki</option></select></label>
+      <label>Mišična skupina<select id="skupina"><option value="">vse</option></select></label>
+      <label>Od<input type="date" id="od"></label>
+      <label>Do<input type="date" id="do"></label>
+      <label>Zamik toka (ms)<input type="number" id="zamik" value="600" min="50" max="5000" step="50" style="width:110px"></label>
+      <button id="gumbTreningi" class="drugotno">Treningi</button>
+      <button id="gumbStatistika" class="drugotno">Statistika</button>
+      <button id="gumbTok">▶ Predvajaj v živo (tok)</button>
+    </div>
+    <div id="stanje">Nalagam uporabnike in vaje …</div>
+  </section>
+
+  <div class="mreza">
+    <section class="kartica" id="kStatistika" hidden>
+      <h2 id="naslovStatistika">Statistika</h2>
+      <div class="kazalniki" id="kazalniki"></div>
+      <div id="poSkupinah"></div>
+    </section>
+    <section class="kartica">
+      <h2>Vaje <span class="sivo" id="stVaj"></span></h2>
+      <div class="tabela"><table><thead><tr><th>ID</th><th>Vaja</th><th>Skupina</th><th>Oprema</th><th>Težavnost</th></tr></thead><tbody id="vaje"></tbody></table></div>
+    </section>
+  </div>
+
+  <section class="kartica">
+    <h2 id="naslovTreningi">Treningi</h2>
+    <div id="tokNapredek" hidden>
+      <progress id="napredek" value="0" max="1"></progress>
+      <div class="kazalniki" id="sprotno"></div>
+    </div>
+    <div class="tabela">
+      <table>
+        <thead><tr><th>#</th><th>ID</th><th>Datum</th><th>Uporabnik</th><th>Vaja</th><th>Skupina</th><th>Serije × pon.</th><th>Teža</th><th>Min</th></tr></thead>
+        <tbody id="treningi"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+let tok = null;
+
+function stanje(besedilo, napaka = false) {
+  $("stanje").textContent = besedilo;
+  $("stanje").className = napaka ? "napaka" : "";
+}
+
+async function klic(pot, parametri = {}) {
+  const q = new URLSearchParams(Object.entries(parametri).filter(([, v]) => v));
+  const zacetek = performance.now();
+  const odg = await fetch(`/api/grpc/${pot}?${q}`);
+  const podatki = await odg.json();
+  if (!odg.ok) throw new Error(`${podatki.koda || odg.status}: ${podatki.napaka}`);
+  stanje(`gRPC ${pot}: odgovor v ${Math.round(performance.now() - zacetek)} ms`);
+  return podatki;
+}
+
+const besedilo = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const kg = x => `${Math.round(x).toLocaleString("sl-SI")} kg`;
+
+function vrsticaTreninga(t, st, nova = false) {
+  const tr = document.createElement("tr");
+  if (nova) tr.className = "nova";
+  const teza = t.teza_bremena == null ? "lastna teža" : `${t.teza_bremena} kg`;
+  tr.innerHTML = `<td>${st}</td><td>${besedilo(t.id)}</td><td>${t.datum}</td><td>${besedilo(t.uporabnik)}</td>
+    <td>${besedilo(t.vaja.ime)}</td><td>${besedilo(t.vaja.misicna_skupina)}</td>
+    <td>${t.serije} × ${t.ponovitve}</td><td>${teza}</td><td>${t.trajanje_min}</td>`;
+  return tr;
+}
+
+function kazalniki(element, seznam) {
+  element.innerHTML = seznam.map(([v, o]) => `<div class="kazalnik"><b>${besedilo(v)}</b><span>${o}</span></div>`).join("");
+}
+
+async function naloziVaje() {
+  const { vaje } = await klic("vaje", { skupina: $("skupina").value });
+  $("stVaj").textContent = `(${vaje.length})`;
+  $("vaje").innerHTML = vaje.map(v => `<tr><td>${v.id}</td><td>${besedilo(v.ime)}</td><td>${besedilo(v.misicna_skupina)}</td>
+    <td>${besedilo(v.oprema)}</td><td>${"●".repeat(v.tezavnost)}${"○".repeat(5 - v.tezavnost)}</td></tr>`).join("");
+}
+
+async function naloziTreninge() {
+  ustaviTok();
+  const { treningi, stevilo } = await klic("treningi", {
+    uporabnik: $("uporabnik").value, skupina: $("skupina").value, od: $("od").value, do: $("do").value,
+  });
+  $("naslovTreningi").textContent = `Treningi (${stevilo})`;
+  $("tokNapredek").hidden = true;
+  $("treningi").replaceChildren(...treningi.map((t, i) => vrsticaTreninga(t, i + 1)));
+}
+
+async function naloziStatistiko() {
+  const uporabnik = $("uporabnik").value;
+  if (!uporabnik) { stanje("Za statistiko izberi uporabnika.", true); return; }
+  const s = await klic("statistika", { uporabnik });
+  $("kStatistika").hidden = false;
+  $("naslovStatistika").textContent = `Statistika: ${s.uporabnik.ime} ${s.uporabnik.priimek} (cilj: ${s.uporabnik.cilj})`;
+  kazalniki($("kazalniki"), [
+    [s.stevilo_treningov, "treningov"], [`${s.skupaj_minut} min`, "skupaj"],
+    [kg(s.skupni_volumen_kg), "volumen"], [`${s.najvecja_teza} kg`, "največja teža"],
+    [s.najljubsa_vaja || "–", "najpogostejša vaja"],
+  ]);
+  const najvec = Math.max(1, ...s.po_skupinah.map(g => g.volumen_kg));
+  $("poSkupinah").innerHTML = s.po_skupinah.map(g => `<div class="vrstica-graf"><span>${besedilo(g.misicna_skupina)}</span>
+    <div class="stolpec" style="width:${100 * g.volumen_kg / najvec}%"></div><span>${kg(g.volumen_kg)}</span></div>`).join("");
+}
+
+function ustaviTok() {
+  if (tok) { tok.close(); tok = null; }
+  $("gumbTok").textContent = "▶ Predvajaj v živo (tok)";
+}
+
+function zacniTok() {
+  if (tok) { ustaviTok(); stanje("Tok ustavljen."); return; }
+  const q = new URLSearchParams({ uporabnik: $("uporabnik").value, zamik: $("zamik").value });
+  $("treningi").replaceChildren();
+  $("tokNapredek").hidden = false;
+  $("napredek").value = 0;
+  kazalniki($("sprotno"), [["0 kg", "sprotni volumen"], ["0 min", "sprotno trajanje"]]);
+  $("naslovTreningi").textContent = "Treningi (tok v živo)";
+  $("gumbTok").textContent = "■ Ustavi tok";
+  stanje("gRPC SpremljajTreninge: čakam na sporočila …");
+  const zacetek = performance.now();
+  tok = new EventSource(`/api/grpc/spremljaj?${q}`);
+  tok.addEventListener("napredek", e => {
+    const n = JSON.parse(e.data);
+    $("treningi").prepend(vrsticaTreninga(n.trening, n.zaporedna, true));
+    $("napredek").max = n.skupaj;
+    $("napredek").value = n.zaporedna;
+    kazalniki($("sprotno"), [[kg(n.sprotni_volumen_kg), "sprotni volumen"], [`${n.sprotne_minute} min`, "sprotno trajanje"],
+      [`${n.zaporedna} / ${n.skupaj}`, "prejetih sporočil"]]);
+    stanje(`gRPC tok: sporočilo ${n.zaporedna}/${n.skupaj} po ${((performance.now() - zacetek) / 1000).toFixed(1)} s`);
+  });
+  tok.addEventListener("konec", () => { ustaviTok(); stanje(`Tok končan v ${((performance.now() - zacetek) / 1000).toFixed(1)} s.`); });
+  tok.addEventListener("napaka", e => { ustaviTok(); const n = JSON.parse(e.data); stanje(`${n.koda}: ${n.napaka}`, true); });
+  tok.onerror = () => { if (tok) { ustaviTok(); stanje("Povezava s tokom je prekinjena.", true); } };
+}
+
+const varno = fn => () => fn().catch(e => stanje(e.message, true));
+$("gumbTreningi").onclick = varno(naloziTreninge);
+$("gumbStatistika").onclick = varno(naloziStatistiko);
+$("gumbTok").onclick = zacniTok;
+$("skupina").onchange = varno(async () => { await naloziVaje(); await naloziTreninge(); });
+$("uporabnik").onchange = varno(async () => { await naloziTreninge(); if ($("uporabnik").value) await naloziStatistiko(); else $("kStatistika").hidden = true; });
+
+(async () => {
+  try {
+    const [{ uporabniki }, { vaje }] = await Promise.all([klic("uporabniki"), klic("vaje")]);
+    for (const u of uporabniki) $("uporabnik").add(new Option(`${u.ime} ${u.priimek} (${u.id})`, u.id));
+    for (const s of [...new Set(vaje.map(v => v.misicna_skupina))].sort()) $("skupina").add(new Option(s, s));
+    await naloziVaje();
+    await naloziTreninge();
+  } catch (e) {
+    stanje(`${e.message} – ali teče gRPC strežnik (python grpc_streznik.py)?`, true);
+  }
+})();
+</script>
+</body>
+</html>
