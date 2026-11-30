@@ -208,6 +208,8 @@ class Obdelovalec(SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/api/grpc/"):
             return self._grpc()
+        if self.path.split("?")[0] == "/api/cevi/stanje":
+            return self._cevi("pozdrav", {}, cas_povezave=0.3, stanje=True)
         if self.path.split("?")[0] != "/api/podatki":
             return super().do_GET()
         try:
@@ -219,6 +221,15 @@ class Obdelovalec(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         """POST /api/nacrt: podatki obrazca -> dinamičen prompt -> Claude -> NacrtVadbe (JSON)."""
+        if self.path.startswith("/api/cevi/"):
+            dolzina = min(int(self.headers.get("Content-Length", 0)), 1_000_000)
+            try:
+                podatki = json.loads(self.rfile.read(dolzina) or b"{}")
+            except ValueError:
+                podatki = None
+            if not isinstance(podatki, dict):
+                return self._poslji_json(json.dumps({"napaka": "Telo mora biti objekt JSON"}).encode(), 400)
+            return self._cevi(self.path.split("?")[0].removeprefix("/api/cevi/"), podatki)
         if self.path.split("?")[0] != "/api/nacrt":
             self.send_error(404)
             return
@@ -302,6 +313,30 @@ class Obdelovalec(SimpleHTTPRequestHandler):
             dogodek("napaka", {"napaka": napaka.details(), "koda": napaka.code().name})
         except (BrokenPipeError, ConnectionResetError):  # uporabnik je zaprl stran ali ustavil tok
             tok.cancel()
+
+    def _cevi(self, ukaz, podatki, cas_povezave=1.5, stanje=False):
+        """/api/cevi/<ukaz>: brskalnik -> (HTTP/JSON) -> ta strežnik -> (poimenovana cev) -> cevi_streznik.py.
+
+        Povezava se čaka največ `cas_povezave` sekund, nato se vrne 503, da
+        stran ne obvisi; stran sama poskuša znova in zahtevke hrani v vrsti.
+        Pri preverjanju stanja (stanje=True) je nedosegljiv strežnik pričakovan odgovor (200).
+        """
+        try:
+            import cevi_odjemalec
+        except ImportError:  # pywin32 ni nameščen ali sistem ni Windows
+            return self._poslji_json(json.dumps(
+                {"povezano": False, "koda": "NI_PODPORE",
+                 "napaka": "Poimenovane cevi zahtevajo Windows in paket pywin32"}, ensure_ascii=False).encode(), 501)
+        try:
+            with cevi_odjemalec.OdjemalecCevi(cas_povezave=cas_povezave, cas_odgovora=10) as o:
+                rezultat, meta = o.zahtevaj(ukaz, podatki)
+            telo, status = {"povezano": True, "rezultat": rezultat, "meta": meta}, 200
+        except cevi_odjemalec.StreznikNiNaVoljo as n:
+            telo, status = {"povezano": False, "koda": "NI_NA_VOLJO", "napaka": str(n)}, 200 if stanje else 503
+        except cevi_odjemalec.NapakaStreznika as n:
+            telo = {"povezano": True, "koda": n.koda, "napaka": str(n), "polja": n.polja}
+            status = {"NI_NAJDENO": 404, "NEZNAN_UKAZ": 404, "NEVELJAVEN_VNOS": 400}.get(n.koda, 502)
+        self._poslji_json(json.dumps(telo, ensure_ascii=False).encode("utf-8"), status)
 
     def _poslji_json(self, telo, status):
         self.send_response(status)

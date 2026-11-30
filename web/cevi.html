@@ -1,0 +1,451 @@
+<!doctype html>
+<html lang="sl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pametni trener – analiza treninga prek poimenovane cevi</title>
+<style>
+  :root { --bg:#f5f6f8; --kartica:#fff; --besedilo:#1d2330; --sivo:#6b7280; --rob:#e3e6eb; --poudarek:#2563eb;
+          --zeleno:#15803d; --rdece:#b91c1c; --oranzno:#b45309; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--besedilo); }
+  header, main { max-width:1100px; margin:auto; padding:16px; }
+  header { padding-top:24px; }
+  h1 { margin:0 0 4px; font-size:1.5rem; }
+  h2 { font-size:1.1rem; margin:0 0 8px; }
+  header p { margin:0; color:var(--sivo); }
+  .kartica { background:var(--kartica); border:1px solid var(--rob); border-radius:10px; padding:16px; margin-bottom:16px; min-width:0; }
+  .vrsta { display:flex; flex-wrap:wrap; gap:12px; align-items:flex-end; }
+  label { display:flex; flex-direction:column; gap:4px; font-size:.875rem; color:var(--sivo); }
+  input, select, button { font:inherit; padding:6px 10px; border:1px solid var(--rob); border-radius:6px; background:#fff; color:var(--besedilo); }
+  input[type=number] { width:90px; }
+  button { background:var(--poudarek); color:#fff; border-color:var(--poudarek); cursor:pointer; }
+  button.drugotno { background:#fff; color:var(--poudarek); }
+  button.majhen { padding:2px 8px; font-size:.8rem; }
+  button:disabled { opacity:.6; cursor:default; }
+  .povezava { display:flex; align-items:center; gap:10px; flex-wrap:wrap; font-size:.9rem; }
+  .lucka { width:12px; height:12px; border-radius:50%; background:var(--sivo); flex:none; }
+  .lucka.da { background:var(--zeleno); box-shadow:0 0 0 4px #dcfce7; }
+  .lucka.ne { background:var(--rdece); box-shadow:0 0 0 4px #fee2e2; animation:utrip 1.2s infinite; }
+  @keyframes utrip { 50% { opacity:.4; } }
+  .mreza { display:grid; gap:16px; grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr)); }
+  .vaja { border:1px solid var(--rob); border-radius:8px; padding:10px; margin:10px 0; }
+  .vaja-glava { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:6px; }
+  .serija { display:flex; gap:8px; align-items:center; margin:4px 0; font-size:.85rem; }
+  .serija span { width:56px; color:var(--sivo); }
+  .kazalniki { display:grid; gap:8px; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); margin-bottom:12px; }
+  .kazalnik { background:var(--bg); border-radius:8px; padding:8px 10px; }
+  .kazalnik b { display:block; font-size:1.25rem; }
+  .kazalnik span { color:var(--sivo); font-size:.8rem; }
+  .pas-optimalna { color:var(--zeleno); } .pas-povisana { color:var(--oranzno); } .pas-tveganje { color:var(--rdece); }
+  .tabela { overflow-x:auto; }
+  table { width:100%; border-collapse:collapse; font-size:.85rem; }
+  td, th { text-align:left; padding:6px 4px; border-bottom:1px solid var(--rob); white-space:nowrap; }
+  .rekord { background:#fef3c7; color:#92400e; border-radius:4px; padding:1px 6px; font-size:.75rem; }
+  .vrstica-graf { display:grid; grid-template-columns:110px 1fr 90px; gap:8px; align-items:center; font-size:.85rem; margin:4px 0; }
+  .stolpec { height:12px; background:var(--poudarek); border-radius:3px; }
+  .tedni { display:flex; gap:6px; align-items:flex-end; height:90px; margin:6px 0 2px; }
+  .tedni div { flex:1; background:#c7d2fe; border-radius:3px 3px 0 0; min-height:2px; position:relative; }
+  .tedni div.zadnji { background:var(--poudarek); }
+  .tedni-oznake { display:flex; gap:6px; font-size:.75rem; color:var(--sivo); }
+  .tedni-oznake span { flex:1; text-align:center; }
+  ul.sporocila { margin:0; padding-left:18px; } ul.sporocila li { margin:4px 0; }
+  .opozorila li { color:var(--oranzno); }
+  #obvestilo { margin-top:10px; font-size:.875rem; color:var(--sivo); }
+  #obvestilo.napaka { color:var(--rdece); }
+  #vrsta-cakanja li { font-size:.85rem; }
+  .dnevnik { font-family:ui-monospace,Consolas,monospace; font-size:.78rem; max-height:220px; overflow:auto; background:var(--bg); border-radius:6px; padding:8px; }
+  .dnevnik div { white-space:pre-wrap; } .dnevnik .ven { color:var(--poudarek); } .dnevnik .not { color:var(--zeleno); } .dnevnik .nap { color:var(--rdece); }
+  pre { background:var(--bg); padding:8px; border-radius:6px; overflow:auto; max-height:320px; font-size:.75rem; }
+  .sivo { color:var(--sivo); font-size:.85rem; }
+  a { color:var(--poudarek); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Analiza treninga prek poimenovane cevi</h1>
+  <p>Stran pošlje opravljen trening zaledju, to pa ga po poimenovani cevi <code>\\.\pipe\PametniTrener</code> preda
+     strežniškemu procesu <code>cevi_streznik.py</code>, ki ga primerja z zgodovino uporabnika. <a href="index.html">← Statistika SURS</a></p>
+</header>
+
+<main>
+  <section class="kartica">
+    <div class="povezava">
+      <span class="lucka" id="lucka"></span>
+      <b id="povezavaBesedilo">Preverjam strežnik …</b>
+      <span class="sivo" id="povezavaPodrobno"></span>
+      <button class="drugotno majhen" id="gumbPoskusi" hidden>Poskusi zdaj</button>
+    </div>
+  </section>
+
+  <div class="mreza">
+    <section class="kartica">
+      <h2>Opravljen trening</h2>
+      <div class="vrsta">
+        <label>Uporabnik<select id="uporabnik" disabled><option>čakam na strežnik …</option></select></label>
+        <label>Datum<input type="date" id="datum"></label>
+        <label>Trajanje (min)<input type="number" id="trajanje" value="60" min="1" max="300"></label>
+        <label>Občutek napora (RPE 1–10)<input type="number" id="obcutek" value="7" min="1" max="10"></label>
+      </div>
+      <div id="vaje"></div>
+      <div class="vrsta">
+        <button class="drugotno" id="gumbDodajVajo" disabled>+ Dodaj vajo</button>
+        <button class="drugotno" id="gumbPrimer" disabled>Naloži primer</button>
+        <label style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" id="shrani"> Shrani v dnevnik strežnika</label>
+        <button id="gumbAnaliziraj">Analiziraj</button>
+      </div>
+      <div id="obvestilo"></div>
+      <div id="kVrsta" hidden>
+        <h2 style="margin-top:12px">Čaka na pošiljanje</h2>
+        <p class="sivo">Strežnik trenutno ni dosegljiv. Zahtevki bodo poslani samodejno, ko se znova poveže.</p>
+        <ul id="vrsta-cakanja"></ul>
+      </div>
+    </section>
+
+    <section class="kartica">
+      <h2 id="naslovProfil">Profil uporabnika</h2>
+      <div class="kazalniki" id="profilKazalniki"><div class="sivo">Izberi uporabnika.</div></div>
+      <div class="tabela"><table><thead><tr><th>Vaja</th><th>Rekord</th><th>Datum</th></tr></thead><tbody id="rekordi"></tbody></table></div>
+    </section>
+  </div>
+
+  <section class="kartica" id="kRezultat" hidden>
+    <h2 id="naslovRezultat">Analiza</h2>
+    <div class="kazalniki" id="povzetek"></div>
+    <div class="tabela">
+      <table>
+        <thead><tr><th>Vaja</th><th>Skupina</th><th>Serije</th><th>Pon.</th><th>Volumen</th><th>Rezultat</th><th>Prej</th><th>Sprememba</th><th>Intenzivnost</th><th></th></tr></thead>
+        <tbody id="poVajah"></tbody>
+      </table>
+    </div>
+    <div class="mreza" style="margin-top:16px">
+      <div>
+        <h2>Serije po mišičnih skupinah</h2>
+        <div id="poSkupinah"></div>
+      </div>
+      <div>
+        <h2>Obremenitev (minute na teden)</h2>
+        <div class="tedni" id="tedni"></div>
+        <div class="tedni-oznake"><span>pred 3 t.</span><span>pred 2 t.</span><span>pred 1 t.</span><span>zadnjih 7 dni</span></div>
+        <p class="sivo" id="acwrOpis"></p>
+      </div>
+    </div>
+    <div class="mreza">
+      <div><h2>Opozorila</h2><ul class="sporocila opozorila" id="opozorila"></ul></div>
+      <div><h2>Priporočila</h2><ul class="sporocila" id="priporocila"></ul></div>
+    </div>
+    <details style="margin-top:12px"><summary>Sporočili, ki sta šli po cevi (JSON)</summary>
+      <div class="mreza" style="margin-top:8px"><div><b>Zahtevek</b><pre id="jsonZahtevek"></pre></div><div><b>Odgovor</b><pre id="jsonOdgovor"></pre></div></div>
+    </details>
+  </section>
+
+  <section class="kartica">
+    <h2>Dnevnik komunikacije</h2>
+    <div class="dnevnik" id="dnevnik"></div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const besedilo = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const kg = x => `${Math.round(x).toLocaleString("sl-SI")} kg`;
+
+let katalog = null;          // uporabniki in vaje s strežnika
+let povezan = false;
+let vrsta = [];              // zahtevki, ki čakajo na strežnik
+let casovnik = null, odstevanje = null, premor = 2;
+
+// ---------- dnevnik ----------
+
+function zapisi(razred, besedilo_) {
+  const d = document.createElement("div");
+  d.className = razred;
+  d.textContent = `${new Date().toLocaleTimeString("sl-SI")}  ${besedilo_}`;
+  $("dnevnik").prepend(d);
+  while ($("dnevnik").children.length > 40) $("dnevnik").lastChild.remove();
+}
+
+function obvestilo(besedilo_, napaka = false) {
+  $("obvestilo").textContent = besedilo_;
+  $("obvestilo").className = napaka ? "napaka" : "";
+}
+
+// ---------- klic zaledja ----------
+
+class NiNaVoljo extends Error {}
+
+async function klic(ukaz, podatki = {}) {
+  const ctrl = new AbortController();
+  const rok = setTimeout(() => ctrl.abort(), 15000);   // stran nikoli ne čaka v nedogled
+  zapisi("ven", `→ ${ukaz}`);
+  const zacetek = performance.now();
+  try {
+    const odg = await fetch(`/api/cevi/${ukaz}`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(podatki), signal: ctrl.signal,
+    });
+    const telo = await odg.json();
+    const ms = Math.round(performance.now() - zacetek);
+    if (odg.status === 503 || telo.povezano === false) {
+      zapisi("nap", `✗ ${ukaz}: ${telo.napaka}`);
+      nastaviPovezavo(false, telo.napaka);
+      throw new NiNaVoljo(telo.napaka);
+    }
+    if (!odg.ok) {
+      zapisi("nap", `← ${ukaz}: ${telo.koda} – ${telo.napaka}`);
+      const e = new Error(`${telo.napaka}${telo.polja?.length ? ":\n• " + telo.polja.join("\n• ") : ""}`);
+      throw e;
+    }
+    zapisi("not", `← ${ukaz}: ok (cev ${telo.meta.povratna_pot_ms} ms, strežnik ${telo.meta.obdelava_ms} ms, skupaj ${ms} ms)`);
+    return telo;
+  } catch (e) {
+    if (e.name === "AbortError") { nastaviPovezavo(false, "zaledje se ne odziva"); throw new NiNaVoljo("zaledje se ne odziva"); }
+    if (e instanceof TypeError) { nastaviPovezavo(false, "spletno zaledje ni dosegljivo"); throw new NiNaVoljo("spletno zaledje ni dosegljivo"); }
+    throw e;
+  } finally {
+    clearTimeout(rok);
+  }
+}
+
+// ---------- stanje povezave (samodejni ponovni poskusi) ----------
+
+function nastaviPovezavo(da, podrobno = "") {
+  const prej = povezan;
+  povezan = da;
+  $("lucka").className = `lucka ${da ? "da" : "ne"}`;
+  $("gumbPoskusi").hidden = da;
+  if (da) {
+    $("povezavaBesedilo").textContent = "Strežnik je povezan";
+    $("povezavaPodrobno").textContent = podrobno;
+    premor = 2;
+    if (!prej) obZdruzitvi();
+  } else {
+    $("povezavaBesedilo").textContent = "Strežnik ni na voljo";
+    $("povezavaPodrobno").textContent = podrobno;
+    if (prej) zapisi("nap", "povezava s strežnikom izgubljena");
+  }
+  nacrtujPreverjanje();
+}
+
+function nacrtujPreverjanje() {
+  clearTimeout(casovnik); clearInterval(odstevanje);
+  const cez = povezan ? 5 : premor;
+  if (!povezan) {
+    let ostane = cez;
+    const izpis = () => $("povezavaBesedilo").textContent = `Strežnik ni na voljo – ponovni poskus čez ${ostane} s`;
+    izpis();
+    odstevanje = setInterval(() => { ostane = Math.max(0, ostane - 1); izpis(); }, 1000);
+    premor = Math.min(premor * 2, 16);   // postopno daljši premori
+  }
+  casovnik = setTimeout(preveriStanje, cez * 1000);
+}
+
+async function preveriStanje() {
+  try {
+    const odg = await fetch("/api/cevi/stanje", { signal: AbortSignal.timeout(5000) });
+    const telo = await odg.json();
+    if (telo.povezano) {
+      const s = telo.rezultat;
+      nastaviPovezavo(true, `PID ${s.pid}, zagnan ${s.zagnan.replace("T", " ")}, aktivnih odjemalcev ${s.aktivnih_odjemalcev}, ` +
+        `obdelanih zahtevkov ${s.obdelanih_zahtevkov}, shranjenih treningov ${s.shranjenih_treningov}`);
+    } else {
+      nastaviPovezavo(false, telo.napaka);
+    }
+  } catch {
+    nastaviPovezavo(false, "spletno zaledje (odprti_podatki.py) ni dosegljivo");
+  }
+}
+
+async function obZdruzitvi() {
+  zapisi("not", "povezava s strežnikom vzpostavljena");
+  try {
+    if (!katalog) await naloziKatalog();
+    await posljiVrsto();
+  } catch (e) {
+    if (!(e instanceof NiNaVoljo)) obvestilo(e.message, true);
+  }
+}
+
+// ---------- katalog in obrazec ----------
+
+async function naloziKatalog() {
+  katalog = (await klic("katalog")).rezultat;
+  const sel = $("uporabnik");
+  sel.replaceChildren(...katalog.uporabniki.map(u => new Option(`${u.ime} (${u.id}) – ${u.cilj}`, u.id)));
+  sel.disabled = false;
+  $("gumbDodajVajo").disabled = $("gumbPrimer").disabled = false;
+  if (!$("vaje").children.length) dodajVajo();
+  await naloziProfil();
+}
+
+function moznostiVaj(izbrana) {
+  return katalog.vaje.map(v => `<option value="${v.id}" ${v.id === izbrana ? "selected" : ""}>${besedilo(v.ime)} (${besedilo(v.misicna_skupina)}${v.lastna_teza ? ", lastna teža" : ""})</option>`).join("");
+}
+
+function dodajSerijo(seznam, s = { ponovitve: 8, teza: "" }) {
+  const d = document.createElement("div");
+  d.className = "serija";
+  d.innerHTML = `<span></span><input type="number" class="pon" min="1" max="100" value="${s.ponovitve}" aria-label="ponovitve"> pon. ×
+    <input type="number" class="teza" min="0" max="500" step="0.5" value="${s.teza ?? ""}" placeholder="lastna" aria-label="teža"> kg
+    <button class="drugotno majhen" title="Odstrani serijo">✕</button>`;
+  d.querySelector("button").onclick = () => { d.remove(); ostevilci(); };
+  seznam.append(d);
+  ostevilci();
+}
+
+function dodajVajo(v = { vaja_id: katalog.vaje[0].id, serije: [{ ponovitve: 8, teza: "" }] }) {
+  const blok = document.createElement("div");
+  blok.className = "vaja";
+  blok.innerHTML = `<div class="vaja-glava"><select class="izbira">${moznostiVaj(v.vaja_id)}</select>
+    <button class="drugotno majhen dodaj">+ serija</button><button class="drugotno majhen odstrani">Odstrani vajo</button></div><div class="serije"></div>`;
+  const serije = blok.querySelector(".serije");
+  blok.querySelector(".dodaj").onclick = () => {
+    const zadnja = serije.lastElementChild;
+    dodajSerijo(serije, zadnja ? { ponovitve: zadnja.querySelector(".pon").value, teza: zadnja.querySelector(".teza").value } : undefined);
+  };
+  blok.querySelector(".odstrani").onclick = () => blok.remove();
+  v.serije.forEach(s => dodajSerijo(serije, s));
+  $("vaje").append(blok);
+}
+
+function ostevilci() {
+  document.querySelectorAll(".serije").forEach(s => [...s.children].forEach((d, i) => d.querySelector("span").textContent = `${i + 1}. serija`));
+}
+
+function naloziPrimer() {
+  $("uporabnik").value = "u01";
+  $("datum").value = "2026-10-08";
+  $("trajanje").value = 65;
+  $("obcutek").value = 8;
+  $("vaje").replaceChildren();
+  dodajVajo({ vaja_id: "v01", serije: [{ ponovitve: 5, teza: 100 }, { ponovitve: 5, teza: 105 }, { ponovitve: 3, teza: 110 }, { ponovitve: 3, teza: 110 }] });
+  dodajVajo({ vaja_id: "v03", serije: [{ ponovitve: 6, teza: 80 }, { ponovitve: 5, teza: 82.5 }, { ponovitve: 5, teza: 82.5 }] });
+  dodajVajo({ vaja_id: "v05", serije: [{ ponovitve: 8, teza: "" }, { ponovitve: 7, teza: "" }, { ponovitve: 6, teza: "" }] });
+  naloziProfil().catch(() => {});
+}
+
+function preberiObrazec() {
+  const cela = x => (x === "" ? null : Number(x));
+  return {
+    uporabnik_id: $("uporabnik").value,
+    datum: $("datum").value,
+    trajanje_min: cela($("trajanje").value),
+    obcutek: cela($("obcutek").value),
+    shrani: $("shrani").checked,
+    vaje: [...document.querySelectorAll(".vaja")].map(b => ({
+      vaja_id: b.querySelector(".izbira").value,
+      serije: [...b.querySelectorAll(".serija")].map(s => ({
+        ponovitve: cela(s.querySelector(".pon").value),
+        teza: s.querySelector(".teza").value === "" ? null : Number(s.querySelector(".teza").value),
+      })),
+    })),
+  };
+}
+
+// ---------- pošiljanje in vrsta ----------
+
+async function analiziraj() {
+  if (!katalog) { obvestilo("Obrazec bo na voljo, ko se strežnik poveže.", true); return; }
+  const zahtevek = preberiObrazec();
+  if (!povezan) { dodajVVrsto(zahtevek); return; }
+  $("gumbAnaliziraj").disabled = true;
+  obvestilo("Pošiljam po cevi …");
+  try {
+    prikaziRezultat(zahtevek, await klic("analiziraj", zahtevek));
+  } catch (e) {
+    if (e instanceof NiNaVoljo) dodajVVrsto(zahtevek);
+    else obvestilo(e.message, true);
+  } finally {
+    $("gumbAnaliziraj").disabled = false;
+  }
+}
+
+function dodajVVrsto(zahtevek) {
+  vrsta.push({ zahtevek, cas: new Date() });
+  obvestilo("Strežnik ni na voljo – trening je v vrsti in bo poslan samodejno.");
+  izrisiVrsto();
+}
+
+function izrisiVrsto() {
+  $("kVrsta").hidden = !vrsta.length;
+  $("vrsta-cakanja").innerHTML = vrsta.map(({ zahtevek: z, cas }) =>
+    `<li>${besedilo(z.uporabnik_id)}, ${besedilo(z.datum)}: ${z.vaje.length} vaj (dodano ob ${cas.toLocaleTimeString("sl-SI")})${z.shrani ? ", shrani" : ""}</li>`).join("");
+}
+
+async function posljiVrsto() {
+  while (vrsta.length && povezan) {
+    const { zahtevek } = vrsta[0];
+    try {
+      prikaziRezultat(zahtevek, await klic("analiziraj", zahtevek));
+      vrsta.shift();
+      obvestilo("Čakajoči trening je bil poslan.");
+    } catch (e) {
+      if (e instanceof NiNaVoljo) break;
+      vrsta.shift();                       // neveljaven vnos: ne pošiljamo ga znova
+      obvestilo(e.message, true);
+    }
+    izrisiVrsto();
+  }
+}
+
+// ---------- prikaz ----------
+
+function kazalniki(element, seznam) {
+  element.innerHTML = seznam.map(([v, o, r = ""]) => `<div class="kazalnik"><b class="${r}">${besedilo(v)}</b><span>${o}</span></div>`).join("");
+}
+
+async function naloziProfil() {
+  if (!katalog || !povezan) return;
+  const { rezultat: p } = await klic("profil", { uporabnik_id: $("uporabnik").value });
+  $("naslovProfil").textContent = `Profil: ${p.uporabnik.ime} (cilj: ${p.uporabnik.cilj}, ${p.uporabnik.teza} kg)`;
+  kazalniki($("profilKazalniki"), [[p.dni_vadbe, "dni vadbe"], [p.stevilo_zapisov, "zapisov vaj"],
+    [`${Math.round(p.skupaj_minut)} min`, "skupaj"], [p.zadnji_trening || "–", "zadnji trening"]]);
+  $("rekordi").innerHTML = p.rekordi.map(r => `<tr><td>${besedilo(r.ime)}</td><td>${r.vrednost} ${r.enota}</td><td>${r.datum}</td></tr>`).join("")
+    || `<tr><td colspan="3" class="sivo">Ni zapisov.</td></tr>`;
+}
+
+function prikaziRezultat(zahtevek, odgovor) {
+  const a = odgovor.rezultat, p = a.povzetek, o = a.obremenitev;
+  $("kRezultat").hidden = false;
+  $("naslovRezultat").textContent = `Analiza: ${a.uporabnik.ime}, ${a.datum}` + (a.shranjen_id ? ` (shranjeno kot ${a.shranjen_id})` : "");
+  kazalniki($("povzetek"), [
+    [kg(p.volumen_kg), "volumen bremena"], [`${p.serije} / ${p.ponovitve}`, "serij / ponovitev"],
+    [`${p.gostota_kg_min} kg/min`, "gostota"], [p.obremenitev_srpe, "obremenitev sRPE"],
+    [`${p.skladnost_s_ciljem_pct} %`, `skladnost s ciljem (${p.razpon_cilja.join("–")} pon.)`],
+    [o.razmerje ?? "–", `ACWR: ${o.pas}`, `pas-${o.pas}`], [p.osebnih_rekordov, "osebnih rekordov"],
+  ]);
+  $("poVajah").innerHTML = a.po_vajah.map(v => {
+    const enota = v.merilo === "ponovitve" ? " pon." : " kg 1RM";
+    const sprememba = v.sprememba_pct == null ? "–" : `${v.sprememba_pct > 0 ? "+" : ""}${v.sprememba_pct} %`;
+    const oznaka = v.prvic ? `<span class="sivo">prvič</span>` : v.rekord ? `<span class="rekord">★ rekord</span>` : "";
+    return `<tr><td>${besedilo(v.ime)}</td><td>${besedilo(v.misicna_skupina)}</td><td>${v.serije}</td><td>${v.ponovitve}</td>
+      <td>${v.volumen_kg ? kg(v.volumen_kg) : "–"}</td><td>${v.vrednost}${enota}</td><td>${v.prejsnja ?? "–"}</td><td>${sprememba}</td>
+      <td>${v.intenzivnost_pct != null ? v.intenzivnost_pct + " %" : "–"}</td><td>${oznaka}</td></tr>`;
+  }).join("");
+  const najvec = Math.max(1, ...a.po_skupinah.map(g => g.serije));
+  $("poSkupinah").innerHTML = a.po_skupinah.map(g => `<div class="vrstica-graf"><span>${besedilo(g.misicna_skupina)}</span>
+    <div class="stolpec" style="width:${100 * g.serije / najvec}%"></div><span>${g.serije} serij</span></div>`).join("");
+  const najvecMin = Math.max(1, ...o.tedni_min);
+  $("tedni").innerHTML = o.tedni_min.map((m, i) => `<div class="${i === 3 ? "zadnji" : ""}" style="height:${100 * m / najvecMin}%" title="${m} min"></div>`).join("");
+  $("acwrOpis").textContent = o.razmerje == null
+    ? `Zadnjih 7 dni ${o.akutna_min} min; za razmerje ni dovolj prejšnjih tednov.`
+    : `Akutna obremenitev ${o.akutna_min} min, kronična ${o.kronicna_min} min/teden → razmerje ${o.razmerje} (${o.pas}; optimalno 0,8–1,3).`;
+  $("opozorila").innerHTML = a.opozorila.map(s => `<li>${besedilo(s)}</li>`).join("") || `<li class="sivo" style="color:var(--sivo)">Ni opozoril.</li>`;
+  $("priporocila").innerHTML = a.priporocila.map(s => `<li>${besedilo(s)}</li>`).join("");
+  $("jsonZahtevek").textContent = JSON.stringify({ ukaz: "analiziraj", podatki: zahtevek }, null, 2);
+  $("jsonOdgovor").textContent = JSON.stringify(odgovor, null, 2);
+  obvestilo(`Analiza prejeta (cev ${odgovor.meta.povratna_pot_ms} ms).`);
+  if (a.shranjen_id) naloziProfil().catch(() => {});
+}
+
+// ---------- zagon ----------
+
+$("datum").value = new Date().toISOString().slice(0, 10);
+$("gumbDodajVajo").onclick = () => dodajVajo();
+$("gumbPrimer").onclick = naloziPrimer;
+$("gumbAnaliziraj").onclick = analiziraj;
+$("gumbPoskusi").onclick = () => { premor = 2; preveriStanje(); };
+$("uporabnik").onchange = () => naloziProfil().catch(e => { if (!(e instanceof NiNaVoljo)) obvestilo(e.message, true); });
+preveriStanje();
+</script>
+</body>
+</html>

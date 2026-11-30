@@ -28,6 +28,11 @@ grpc_streznik.py   gRPC strežnik (podatki iz data/*.xml)
 grpc_odjemalec.py  gRPC odjemalec (konzola in most za spletno aplikacijo)
 test_grpc.py       preizkusi gRPC storitve (strežnik v istem procesu)
 web/grpc.html      prikaz treningov prek gRPC, tok v realnem času
+cev.py             prenos sporočil JSON po poimenovani cevi (Windows named pipe)
+cevi_streznik.py   strežniški proces: analiza treninga, posluša na \\.\pipe\PametniTrener
+cevi_odjemalec.py  odjemalec cevi (ponovni poskusi, časovne omejitve) in konzola
+test_cevi.py       preizkusi analize in komunikacije po cevi
+web/cevi.html      obrazec za trening in prikaz analize, stanje povezave, vrsta čakajočih
 data/px/           zadnje prenesene datoteke PX (rezerva, če SI-STAT ni dosegljiv)
 primer_izhoda/
   filtrirano.json  primer izvoza v JSON
@@ -257,4 +262,86 @@ Preizkusi (strežnik se zažene v istem procesu na prostih vratih):
 
 ```
 python -m unittest -v test_grpc
+```
+
+## Poimenovane cevi (`cev.py`, `cevi_streznik.py`, `cevi_odjemalec.py`, `web/cevi.html`)
+
+Aplikacija komunicira s ločenim strežniškim procesom prek **poimenovane cevi** (Windows named pipe) `\\.\pipe\PametniTrener`. Uporabljen je Win32 API (`CreateNamedPipe`, `ConnectNamedPipe`, `CreateFile`, `WaitNamedPipe`, `ReadFile`/`WriteFile`) prek paketa `pywin32`, enako kot ga v .NET ovija `NamedPipeServerStream`/`NamedPipeClientStream`.
+
+```
+brskalnik (cevi.html) --HTTP/JSON--> odprti_podatki.py (odjemalec cevi) --\\.\pipe\PametniTrener--> cevi_streznik.py --> data/*.xml
+konzola (cevi_odjemalec.py) ---------------------------------------------/
+```
+
+**Lastnosti cevi:**
+- dvosmerna (`PIPE_ACCESS_DUPLEX`), v načinu sporočil (`PIPE_TYPE_MESSAGE`): en zapis je eno celotno sporočilo JSON (UTF-8), zato meja sporočil ni treba označevati; sporočila, daljša od medpomnilnika (64 KiB), se preberejo v več delih (`ERROR_MORE_DATA`);
+- neomejeno primerkov: vsak odjemalec dobi svoj primerek in svojo nit na strežniku, povezava ostane odprta za več zahtevkov;
+- prekrivne (overlapped) operacije: branje in čakanje imata časovno omejitev, zato nobena stran ne obvisi;
+- `FILE_FLAG_FIRST_PIPE_INSTANCE`: drug proces ne more prevzeti iste cevi (drugi strežnik se zavrne), `PIPE_REJECT_REMOTE_CLIENTS`: samo lokalni odjemalci.
+
+**Protokol** (eno sporočilo v vsako smer):
+
+```
+→ {"id": "5d9a44adf9d6", "ukaz": "analiziraj", "podatki": {...}}
+← {"id": "5d9a44adf9d6", "ok": true, "rezultat": {...}, "obdelava_ms": 3.1}
+← {"id": "...", "ok": false, "napaka": {"koda": "NEVELJAVEN_VNOS", "sporocilo": "...", "polja": ["vaje[0].serije[1].teza: ..."]}}
+```
+
+| Ukaz | Podatki | Rezultat |
+|---|---|---|
+| `pozdrav` | – | PID, čas zagona, aktivni odjemalci, obdelani zahtevki |
+| `katalog` | – | uporabniki (s ciljem in razponom ponovitev) in vaje |
+| `profil` | `uporabnik_id` | dni vadbe, minute, osebni rekordi po vajah |
+| `analiziraj` | trening (spodaj) | analiza treninga; ob `shrani: true` se trening doda v dnevnik strežnika |
+
+**Podatki** se nanašajo na domeno projekta. Odjemalec pošlje opravljen trening z vsemi serijami:
+
+```json
+{"uporabnik_id": "u01", "datum": "2026-10-08", "trajanje_min": 65, "obcutek": 8, "shrani": false,
+ "vaje": [{"vaja_id": "v01", "serije": [{"ponovitve": 5, "teza": 100}, {"ponovitve": 3, "teza": 110}]},
+          {"vaja_id": "v05", "serije": [{"ponovitve": 8, "teza": null}]}]}
+```
+
+Strežnik ga primerja z zgodovino uporabnika (`data/treningi.xml` in prej shranjeni treningi) in vrne:
+- po vajah: volumen, ocena največje moči 1RM (Epley: teža × (1 + ponovitve/30)), prejšnji rekord, spremembo v %, povprečno intenzivnost (% 1RM) in oznako osebnega rekorda; pri vajah z lastno težo (`brez`, `drog`) se primerja največ ponovitev v seriji;
+- serije in volumen po mišičnih skupinah;
+- skladnost s ciljem uporabnika (delež serij v razponu ponovitev: moč 1–6, mišična masa 6–12, kondicija 8–15, hujšanje 10–20);
+- obremenitev sRPE (občutek napora × minute) in razmerje akutne in kronične obremenitve ACWR (minute zadnjih 7 dni proti tedenskemu povprečju 28 dni; pasovi nizka / optimalna 0,8–1,3 / povišana / tveganje > 1,5);
+- opozorila (npr. nenavadno velik skok 1RM, preveč serij za eno skupino, tveganje poškodbe) in priporočila.
+
+Strežnik preveri vse vhodne podatke naenkrat in vrne seznam vseh napačnih polj (npr. vaja s palico brez bremena, RPE izven 1–10, neznana vaja).
+
+**Ko strežnik ni na voljo:**
+- odjemalec (`OdjemalecCevi`) ob manjkajoči cevi poskuša znova s postopno daljšimi premori (0,1 s → 1 s) do časovne omejitve, ob zasedeni cevi počaka z `WaitNamedPipe`; konzolni odjemalec lahko zaženemo pred strežnikom in počaka nanj (`--cakaj`, privzeto 15 s);
+- če strežnik vmes zapre povezavo (ponovni zagon), se odjemalec poveže znova in zahtevek ponovi, kadar je to varno (shranjevanje treninga se ne ponovi, da ne nastane dvojnik); na odgovor čaka največ 10 s;
+- spletno zaledje čaka na cev največ 1,5 s in nato vrne 503, zato stran nikoli ne obvisi;
+- stran `web/cevi.html` prikazuje stanje povezave (lučka, PID, število odjemalcev) in jo samodejno preverja (ob izpadu z odštevanjem in daljšimi premori 2 → 16 s). Obrazec ostane uporaben: trening, oddan med izpadom, gre v **vrsto čakajočih** in se pošlje samodejno, ko se strežnik vrne. Ob prvi povezavi se naložita katalog in profil.
+
+Pod analizo sta prikazani sporočili JSON, ki sta šli po cevi, v dnevniku komunikacije pa vsak zahtevek s časom povratne poti po cevi in časom obdelave na strežniku.
+
+Zagon (Windows; dva terminala, vrstni red ni pomemben):
+
+```
+pip install -r requirements.txt
+python cevi_streznik.py                     # posluša na \\.\pipe\PametniTrener
+python cevi_streznik.py --zakasnitev 800    # počasnejša obdelava za prikaz odzivnosti strani
+python odprti_podatki.py                    # nato http://localhost:8000/cevi.html
+```
+
+Odjemalec v konzoli:
+
+```
+python cevi_odjemalec.py pozdrav
+python cevi_odjemalec.py katalog
+python cevi_odjemalec.py profil u01
+python cevi_odjemalec.py primer --shrani            # vgrajen primer treninga
+python cevi_odjemalec.py analiziraj trening.json
+```
+
+Ime cevi spremenimo z okoljsko spremenljivko `PAMETNI_CEV` ali parametrom `--cev`.
+
+Preizkusi (strežnik teče v niti istega procesa na cevi z unikatnim imenom; preverjajo tudi nedosegljiv strežnik, kasnejši zagon, ponovni zagon, časovno omejitev, hkratne odjemalce in sporočila nad 64 KiB):
+
+```
+python -m unittest -v test_cevi
 ```
