@@ -1,0 +1,364 @@
+<!doctype html>
+<html lang="sl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pametni trener – dogodki prek RabbitMQ</title>
+<style>
+  :root { --bg:#f5f6f8; --kartica:#fff; --besedilo:#1d2330; --sivo:#6b7280; --rob:#e3e6eb; --poudarek:#2563eb;
+          --zeleno:#15803d; --rdece:#b91c1c; --rumeno:#b45309; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--besedilo); }
+  header, main { max-width:1200px; margin:auto; padding:16px; }
+  header { padding-top:24px; }
+  h1 { margin:0 0 4px; font-size:1.5rem; }
+  h2 { font-size:1.05rem; margin:0 0 10px; }
+  header p { margin:0; color:var(--sivo); }
+  .kartica { background:var(--kartica); border:1px solid var(--rob); border-radius:10px; padding:16px; margin-bottom:16px; min-width:0; }
+  .mreza { display:grid; gap:16px; grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr)); align-items:start; }
+  .vrsta-polj { display:flex; flex-wrap:wrap; gap:10px; align-items:flex-end; margin-bottom:10px; }
+  label { display:flex; flex-direction:column; gap:4px; font-size:.82rem; color:var(--sivo); }
+  input, select, button { font:inherit; padding:6px 8px; border:1px solid var(--rob); border-radius:6px; background:#fff; color:var(--besedilo); }
+  input[type=number] { width:80px; }
+  button { background:var(--poudarek); color:#fff; border-color:var(--poudarek); cursor:pointer; }
+  button.drugotno { background:#fff; color:var(--poudarek); }
+  button.majhen { padding:2px 8px; font-size:.8rem; }
+  button.brisi { background:#fff; color:var(--rdece); border-color:#fecaca; }
+  button:disabled { opacity:.5; cursor:default; }
+  .stanje-vodila { display:flex; flex-wrap:wrap; gap:16px; align-items:center; font-size:.9rem; }
+  .lucka { display:inline-block; width:10px; height:10px; border-radius:50%; background:#9ca3af; margin-right:6px; }
+  .lucka.ok { background:#22c55e; } .lucka.ne { background:#ef4444; }
+  .vrsta { background:var(--bg); border-radius:8px; padding:6px 10px; font-size:.85rem; }
+  .vrsta b { font-size:1.05rem; }
+  .vrsta.polno b { color:var(--rumeno); }
+  .sivo { color:var(--sivo); font-size:.85rem; }
+  .tabela { overflow-x:auto; }
+  table { width:100%; border-collapse:collapse; font-size:.85rem; }
+  td, th { text-align:left; padding:6px 4px; border-bottom:1px solid var(--rob); vertical-align:top; }
+  th { color:var(--sivo); font-weight:500; }
+  tr.izbran { background:#eff6ff; }
+  tr.nova { animation:pojav 1.2s ease-out; }
+  tr.brisem { opacity:.45; text-decoration:line-through; }
+  @keyframes pojav { from { background:#dbeafe; } to { background:transparent; } }
+  .znacka { display:inline-block; padding:1px 7px; border-radius:10px; font-size:.75rem; background:var(--bg); white-space:nowrap; }
+  .znacka.cakam { background:#fef3c7; color:var(--rumeno); }
+  .znacka.ok { background:#dcfce7; color:var(--zeleno); }
+  .znacka.napaka { background:#fee2e2; color:var(--rdece); }
+  .kazalniki { display:grid; gap:8px; grid-template-columns:repeat(auto-fit,minmax(110px,1fr)); margin-bottom:10px; }
+  .kazalnik { background:var(--bg); border-radius:8px; padding:8px 10px; }
+  .kazalnik b { display:block; font-size:1.2rem; }
+  .kazalnik span { color:var(--sivo); font-size:.78rem; }
+  #dnevnik { font-family:ui-monospace,Consolas,monospace; font-size:.78rem; max-height:360px; overflow-y:auto; }
+  #dnevnik div { padding:3px 0; border-bottom:1px dashed var(--rob); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .kljuc { display:inline-block; min-width:170px; font-weight:600; }
+  .k-trening { color:var(--poudarek); } .k-analiza { color:var(--zeleno); } .k-statistika { color:#7c3aed; } .k-napaka { color:var(--rdece); }
+  .delavec { display:grid; grid-template-columns:110px 1fr 40px; gap:8px; align-items:center; font-size:.85rem; margin:4px 0; }
+  .stolpec { height:12px; background:var(--poudarek); border-radius:3px; transition:width .3s; }
+  ul { margin:6px 0; padding-left:18px; }
+  #sporocilo { font-size:.85rem; margin-top:6px; min-height:1.2em; }
+  #sporocilo.napaka { color:var(--rdece); }
+  a { color:var(--poudarek); }
+  code { font-size:.85em; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Dogodki prek RabbitMQ</h1>
+  <p>Gumb na strani samo objavi dogodek na dogodkovno vodilo (izmenjava <code>trener.dogodki</code>). Delavci analize in storitev statistike ga obdelajo asinhrono, rezultati pa se tukaj prikažejo sami, brez osveževanja strani. Odpri stran v dveh zavihkih. <a href="index.html">← Statistika SURS</a></p>
+</header>
+
+<main>
+  <section class="kartica stanje-vodila">
+    <span><span id="lucka" class="lucka"></span><span id="stanjeBesedilo">Povezujem z vodilom …</span></span>
+    <span class="vrsta" id="vrstaAnaliza">trener.analiza: <b>–</b></span>
+    <span class="vrsta" id="vrstaStatistika">trener.statistika: <b>–</b></span>
+    <span class="sivo" id="mojaVrsta"></span>
+  </section>
+
+  <div class="mreza">
+    <section class="kartica">
+      <h2>Nov trening</h2>
+      <div class="vrsta-polj">
+        <label>Uporabnik<select id="uporabnik"></select></label>
+        <label>Datum<input type="date" id="datum"></label>
+        <label>Trajanje (min)<input type="number" id="trajanje" value="60" min="1" max="300"></label>
+        <label>Občutek (RPE)<input type="number" id="obcutek" value="7" min="1" max="10"></label>
+      </div>
+      <div id="vaje"></div>
+      <div class="vrsta-polj">
+        <button class="drugotno" id="dodajVajo">+ vaja</button>
+        <button id="objavi">Objavi trening</button>
+        <button class="drugotno" id="naval" title="Objavi 6 naključnih treningov naenkrat – pokaže porazdelitev med delavce">Objavi 6 naključnih</button>
+      </div>
+      <div id="sporocilo"></div>
+    </section>
+
+    <section class="kartica">
+      <h2>Statistika <span class="sivo">(storitev statistika, dogodek <code>statistika.posodobljena</code>)</span></h2>
+      <div class="kazalniki">
+        <div class="kazalnik"><b id="sTreningov">0</b><span>treningov</span></div>
+        <div class="kazalnik"><b id="sVolumen">0</b><span>volumen (kg)</span></div>
+        <div class="kazalnik"><b id="sSerije">0</b><span>serij</span></div>
+        <div class="kazalnik"><b id="sMinute">0</b><span>minut</span></div>
+        <div class="kazalnik"><b id="sSrpe">0</b><span>obremenitev sRPE</span></div>
+      </div>
+      <div class="tabela"><table>
+        <thead><tr><th>Uporabnik</th><th>Treningov</th><th>Volumen</th><th>Serij</th><th>Minut</th></tr></thead>
+        <tbody id="statTabela"><tr><td colspan="5" class="sivo">Še ni dogodkov.</td></tr></tbody>
+      </table></div>
+      <h2 style="margin-top:14px">Delavci analize <span class="sivo">(obdelana sporočila)</span></h2>
+      <div id="delavci" class="sivo">Še ni obdelanih treningov.</div>
+    </section>
+  </div>
+
+  <section class="kartica">
+    <h2>Treningi <span class="sivo">(gradijo se iz dogodkov na vodilu, tudi iz drugih zavihkov)</span></h2>
+    <div class="tabela"><table>
+      <thead><tr><th>ID</th><th>Uporabnik</th><th>Datum</th><th>Vaje</th><th>Analiza</th><th>Volumen</th><th>Skladnost s ciljem</th><th>Rekordi</th><th></th></tr></thead>
+      <tbody id="treningi"><tr id="niTreningov"><td colspan="9" class="sivo">Objavi trening – vrstica se pojavi, ko dogodek pride nazaj z vodila.</td></tr></tbody>
+    </table></div>
+    <div id="podrobnosti" class="sivo" style="margin-top:10px">Klikni vrstico za podrobnosti analize.</div>
+  </section>
+
+  <section class="kartica">
+    <h2>Dnevnik vodila <span class="sivo">(vsa sporočila, ki jih prejme vrsta tega zavihka)</span>
+      <button class="drugotno majhen" id="pocisti" style="float:right">Počisti</button></h2>
+    <div id="dnevnik"><div class="sivo">Čakam na sporočila …</div></div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+let katalog = { uporabniki: [], vaje: [] };
+const treningi = new Map();        // id -> {trening, analiza, stanje}
+const delavci = {};                // ime -> število obdelanih
+let izbran = null;
+
+// ---------- obrazec ----------
+function vrsticaVaje(vaja_id, serije = 3, ponovitve = 8, teza = 60) {
+  const d = document.createElement("div");
+  d.className = "vrsta-polj";
+  d.innerHTML = `<label>Vaja<select class="v-vaja">${katalog.vaje.map(v =>
+      `<option value="${v.id}" ${v.id === vaja_id ? "selected" : ""}>${esc(v.ime)} (${esc(v.oprema)})</option>`).join("")}</select></label>
+    <label>Serije<input type="number" class="v-serije" value="${serije}" min="1" max="15"></label>
+    <label>Ponovitve<input type="number" class="v-ponovitve" value="${ponovitve}" min="1" max="100"></label>
+    <label>Teža (kg)<input type="number" class="v-teza" value="${teza ?? ""}" min="0" max="500" step="2.5"></label>
+    <button class="brisi majhen" title="Odstrani vajo">✕</button>`;
+  const posodobi = () => { const v = katalog.vaje.find(x => x.id === d.querySelector(".v-vaja").value);
+                           d.querySelector(".v-teza").placeholder = v?.lastna_teza ? "lastna teža" : ""; };
+  d.querySelector(".v-vaja").onchange = posodobi;
+  d.querySelector("button").onclick = () => { if ($("vaje").children.length > 1) d.remove(); };
+  posodobi();
+  $("vaje").append(d);
+}
+
+function preberiObrazec() {
+  return {
+    uporabnik_id: $("uporabnik").value,
+    datum: $("datum").value,
+    trajanje_min: +$("trajanje").value,
+    obcutek: +$("obcutek").value,
+    vaje: [...$("vaje").children].map(d => {
+      const teza = d.querySelector(".v-teza").value;
+      return { vaja_id: d.querySelector(".v-vaja").value,
+               serije: Array.from({ length: +d.querySelector(".v-serije").value || 1 },
+                                  () => ({ ponovitve: +d.querySelector(".v-ponovitve").value, teza: teza === "" ? null : +teza })) };
+    }),
+  };
+}
+
+function nakljucniTrening() {
+  const izberi = a => a[Math.floor(Math.random() * a.length)];
+  const vaje = [...katalog.vaje].sort(() => Math.random() - .5).slice(0, 1 + Math.floor(Math.random() * 3));
+  const dan = new Date(Date.now() - Math.floor(Math.random() * 20) * 864e5).toISOString().slice(0, 10);
+  return { uporabnik_id: izberi(katalog.uporabniki).id, datum: dan, trajanje_min: 30 + Math.floor(Math.random() * 60),
+           obcutek: 5 + Math.floor(Math.random() * 5),
+           vaje: vaje.map(v => ({ vaja_id: v.id, serije: Array.from({ length: 2 + Math.floor(Math.random() * 3) }, () => ({
+             ponovitve: 3 + Math.floor(Math.random() * 10),
+             teza: v.lastna_teza ? null : 20 + 2.5 * Math.floor(Math.random() * 40) })) })) };
+}
+
+const novId = () => Math.random().toString(36).slice(2, 10);
+
+async function objaviDogodek(tip, podatki) {
+  const r = await fetch("/api/rabbit/dogodek", { method: "POST", headers: { "Content-Type": "application/json" },
+                                                 body: JSON.stringify({ tip, podatki }) });
+  const odg = await r.json();
+  if (!r.ok) throw new Error(odg.napaka || `HTTP ${r.status}`);
+  return odg.dogodek;
+}
+
+function sporocilo(besedilo, napaka = false) { $("sporocilo").textContent = besedilo; $("sporocilo").className = napaka ? "napaka" : ""; }
+
+$("dodajVajo").onclick = () => vrsticaVaje(katalog.vaje[0]?.id);
+$("objavi").onclick = async () => {
+  const t0 = performance.now();
+  try {
+    const d = await objaviDogodek("trening.dodan", { id: novId(), trening: preberiObrazec() });
+    sporocilo(`Objavljeno ${d.tip} (${d.id}) v ${Math.round(performance.now() - t0)} ms – strežnik je takoj odgovoril, analiza poteka v ozadju.`);
+  } catch (e) { sporocilo(e.message, true); }
+};
+$("naval").onclick = async () => {
+  try {
+    await Promise.all(Array.from({ length: 6 }, () => objaviDogodek("trening.dodan", { id: novId(), trening: nakljucniTrening() })));
+    sporocilo("Objavljenih 6 treningov – poglej, kako si jih razdelijo delavci.");
+  } catch (e) { sporocilo(e.message, true); }
+};
+$("pocisti").onclick = () => { $("dnevnik").innerHTML = ""; };
+
+async function izbrisi(id) {
+  const vr = document.querySelector(`tr[data-id="${id}"]`);
+  vr?.classList.add("brisem");
+  try { await objaviDogodek("trening.izbrisan", { id, uporabnik_id: treningi.get(id)?.trening.uporabnik_id }); }
+  catch (e) { vr?.classList.remove("brisem"); sporocilo(e.message, true); }
+}
+
+// ---------- prikaz ----------
+const imeUporabnika = id => katalog.uporabniki.find(u => u.id === id)?.ime || id;
+const imeVaje = id => katalog.vaje.find(v => v.id === id)?.ime || id;
+
+function izrisiVrstico(id, nova = false) {
+  const z = treningi.get(id);
+  let vr = document.querySelector(`tr[data-id="${id}"]`);
+  if (!vr) {
+    vr = document.createElement("tr");
+    vr.dataset.id = id;
+    vr.onclick = e => { if (e.target.tagName !== "BUTTON") { izbran = id; prikaziPodrobnosti(); oznaci(); } };
+    $("treningi").prepend(vr);
+    $("niTreningov")?.remove();
+  }
+  if (nova) vr.classList.add("nova");
+  const t = z.trening, a = z.analiza;
+  let stanje = `<span class="znacka cakam">v vrsti …</span>`;
+  if (z.stanje === "ok") stanje = `<span class="znacka ok">${esc(a.delavec)} · ${a.obdelava_ms} ms</span>`;
+  if (z.stanje === "napaka") stanje = `<span class="znacka napaka" title="${esc((a.polja || []).join("\n"))}">${esc(a.koda)}</span>`;
+  const p = a?.povzetek;
+  const rekordi = (a?.po_vajah || []).filter(v => v.rekord && !v.prvic).map(v => v.ime);
+  vr.innerHTML = `<td><code>${esc(id)}</code></td><td>${esc(imeUporabnika(t.uporabnik_id))}</td><td>${esc(t.datum)}</td>
+    <td>${t.vaje.map(v => `${esc(imeVaje(v.vaja_id))} ${v.serije.length}×${v.serije[0]?.ponovitve}`).join("<br>")}</td>
+    <td>${stanje}</td><td>${p ? p.volumen_kg + " kg" : "–"}</td><td>${p ? p.skladnost_s_ciljem_pct + " %" : "–"}</td>
+    <td>${rekordi.length ? "🏆 " + esc(rekordi.join(", ")) : "–"}</td>
+    <td><button class="brisi majhen">Izbriši</button></td>`;
+  vr.querySelector("button").onclick = () => izbrisi(id);
+  if (z.brisem) vr.classList.add("brisem");
+}
+
+function oznaci() { document.querySelectorAll("#treningi tr").forEach(v => v.classList.toggle("izbran", v.dataset.id === izbran)); }
+
+function prikaziPodrobnosti() {
+  const z = treningi.get(izbran);
+  if (!z) { $("podrobnosti").innerHTML = "Klikni vrstico za podrobnosti analize."; return; }
+  const a = z.analiza;
+  if (!a) { $("podrobnosti").innerHTML = `Trening <code>${esc(izbran)}</code> še čaka v vrsti <code>trener.analiza</code>.`; return; }
+  if (z.stanje === "napaka") {
+    $("podrobnosti").innerHTML = `<b>${esc(a.sporocilo)}</b><ul>${(a.polja || []).map(p => `<li>${esc(p)}</li>`).join("")}</ul>`;
+    return;
+  }
+  const o = a.obremenitev;
+  $("podrobnosti").innerHTML = `<b>${esc(a.uporabnik.ime)}</b> (cilj: ${esc(a.uporabnik.cilj)}) · ${esc(a.datum)} ·
+    analiziral <b>${esc(a.delavec)}</b> v ${a.obdelava_ms} ms
+    <div class="tabela"><table><thead><tr><th>Vaja</th><th>Merilo</th><th>Vrednost</th><th>Prejšnji rekord</th><th>Sprememba</th><th>Volumen</th></tr></thead><tbody>
+    ${a.po_vajah.map(v => `<tr><td>${esc(v.ime)}${v.rekord && !v.prvic ? " 🏆" : ""}</td><td>${v.merilo === "1rm_kg" ? "1RM (kg)" : "ponovitve"}</td>
+      <td>${v.vrednost}</td><td>${v.prejsnja ?? "–"}</td><td>${v.sprememba_pct != null ? v.sprememba_pct + " %" : "–"}</td><td>${v.volumen_kg} kg</td></tr>`).join("")}
+    </tbody></table></div>
+    <p>Obremenitev ACWR: <b>${o.razmerje ?? "–"}</b> (${esc(o.pas)}), akutna ${o.akutna_min} min, kronična ${o.kronicna_min} min / teden</p>
+    ${a.opozorila.length ? `<b>Opozorila</b><ul>${a.opozorila.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
+    <b>Priporočila</b><ul>${a.priporocila.map(x => `<li>${esc(x)}</li>`).join("")}</ul>`;
+}
+
+function izrisiStatistiko(s) {
+  $("sTreningov").textContent = s.skupaj.treningov;
+  $("sVolumen").textContent = s.skupaj.volumen_kg.toLocaleString("sl");
+  $("sSerije").textContent = s.skupaj.serije;
+  $("sMinute").textContent = s.skupaj.minute;
+  $("sSrpe").textContent = s.skupaj.srpe;
+  $("statTabela").innerHTML = s.po_uporabnikih.length ? s.po_uporabnikih.map(u =>
+    `<tr class="${u.uporabnik_id === s.uporabnik_id ? "nova" : ""}"><td>${esc(u.ime)}</td><td>${u.treningov}</td>
+     <td>${u.volumen_kg.toLocaleString("sl")} kg</td><td>${u.serije}</td><td>${u.minute}</td></tr>`).join("")
+    : `<tr><td colspan="5" class="sivo">Ni treningov.</td></tr>`;
+}
+
+function izrisiDelavce() {
+  const najvec = Math.max(...Object.values(delavci));
+  $("delavci").innerHTML = Object.entries(delavci).sort().map(([ime, n]) =>
+    `<div class="delavec"><span>${esc(ime)}</span><div class="stolpec" style="width:${100 * n / najvec}%"></div><b>${n}</b></div>`).join("");
+}
+
+function vDnevnik(s) {
+  const skupina = s.tip.includes("napaka") ? "napaka" : s.tip.split(".")[0];
+  const d = document.createElement("div");
+  const p = { ...s.podatki }; delete p.trening; delete p.po_uporabnikih; delete p.po_vajah; delete p.priporocila; delete p.obremenitev;
+  d.innerHTML = `${esc(s.cas.slice(11, 23))}  <span class="kljuc k-${skupina}">${esc(s.kljuc)}</span> ${esc(s.vir).padEnd(12)} ${esc(JSON.stringify(p))}`;
+  d.title = JSON.stringify(s, null, 2);
+  $("dnevnik").querySelector(".sivo")?.remove();
+  $("dnevnik").prepend(d);
+  while ($("dnevnik").children.length > 200) $("dnevnik").lastChild.remove();
+}
+
+// ---------- obdelava sporočil z vodila ----------
+function obdelajSporocilo(s) {
+  vDnevnik(s);
+  const p = s.podatki;
+  switch (s.tip) {
+    case "trening.dodan":
+      if (!treningi.has(p.id)) { treningi.set(p.id, { trening: p.trening, analiza: null, stanje: "cakam" }); izrisiVrstico(p.id, true); }
+      break;
+    case "trening.izbrisan":
+      treningi.delete(p.id);
+      document.querySelector(`tr[data-id="${p.id}"]`)?.remove();
+      if (izbran === p.id) { izbran = null; prikaziPodrobnosti(); }
+      break;
+    case "analiza.koncana":
+    case "analiza.napaka": {
+      delavci[p.delavec] = (delavci[p.delavec] || 0) + 1;
+      izrisiDelavce();
+      const z = treningi.get(p.trening_id);
+      if (z) { z.analiza = p; z.stanje = s.tip === "analiza.koncana" ? "ok" : "napaka"; izrisiVrstico(p.trening_id);
+               if (izbran === p.trening_id) prikaziPodrobnosti(); }
+      break;
+    }
+    case "statistika.posodobljena":
+      izrisiStatistiko(p);
+      break;
+  }
+}
+
+function izrisiVrste(v) {
+  for (const [ime, el] of [["trener.analiza", "vrstaAnaliza"], ["trener.statistika", "vrstaStatistika"]]) {
+    const q = v[ime];
+    $(el).innerHTML = `${ime}: <b>${q.sporocil}</b> čaka · ${q.narocnikov} ${q.narocnikov === 1 ? "naročnik" : "naročnikov"}`;
+    $(el).classList.toggle("polno", q.sporocil > 0);
+  }
+}
+
+function povezi() {
+  const tok = new EventSource("/api/rabbit/tok");
+  tok.addEventListener("povezano", e => {
+    const d = JSON.parse(e.data);
+    $("lucka").className = "lucka ok";
+    $("stanjeBesedilo").textContent = `Povezano z RabbitMQ (${d.naslov})`;
+    $("mojaVrsta").innerHTML = `vrsta tega zavihka: <code>${esc(d.vrsta)}</code> ← <code>${esc(d.izmenjava)}</code> (#)`;
+  });
+  tok.addEventListener("sporocilo", e => obdelajSporocilo(JSON.parse(e.data)));
+  tok.addEventListener("vrste", e => izrisiVrste(JSON.parse(e.data)));
+  tok.addEventListener("napaka", e => {
+    $("lucka").className = "lucka ne";
+    $("stanjeBesedilo").textContent = "Vodilo ni na voljo: " + JSON.parse(e.data).napaka + " – ponovni poskus čez 3 s";
+  });
+  tok.onerror = () => { if ($("lucka").className !== "lucka ne") { $("lucka").className = "lucka ne"; $("stanjeBesedilo").textContent = "Povezava prekinjena – ponovni poskus …"; } };
+}
+
+(async () => {
+  $("datum").value = new Date().toISOString().slice(0, 10);
+  try {
+    katalog = await (await fetch("/api/rabbit/katalog")).json();
+  } catch { sporocilo("Kataloga ni bilo mogoče naložiti.", true); }
+  $("uporabnik").innerHTML = katalog.uporabniki.map(u => `<option value="${u.id}">${esc(u.ime)} – ${esc(u.cilj)}</option>`).join("");
+  vrsticaVaje(katalog.vaje[0]?.id, 4, 5, 100);
+  vrsticaVaje(katalog.vaje.find(v => v.lastna_teza)?.id, 3, 8, null);
+  povezi();
+})();
+</script>
+</body>
+</html>

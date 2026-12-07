@@ -210,6 +210,11 @@ class Obdelovalec(SimpleHTTPRequestHandler):
             return self._grpc()
         if self.path.split("?")[0] == "/api/cevi/stanje":
             return self._cevi("pozdrav", {}, cas_povezave=0.3, stanje=True)
+        if self.path.split("?")[0] == "/api/rabbit/tok":
+            return self._rabbit_tok()
+        if self.path.split("?")[0] == "/api/rabbit/katalog":  # uporabniki in vaje za obrazec
+            import analitik
+            return self._poslji_json(json.dumps(analitik.Analitik().katalog({}), ensure_ascii=False).encode(), 200)
         if self.path.split("?")[0] != "/api/podatki":
             return super().do_GET()
         try:
@@ -230,6 +235,8 @@ class Obdelovalec(SimpleHTTPRequestHandler):
             if not isinstance(podatki, dict):
                 return self._poslji_json(json.dumps({"napaka": "Telo mora biti objekt JSON"}).encode(), 400)
             return self._cevi(self.path.split("?")[0].removeprefix("/api/cevi/"), podatki)
+        if self.path.split("?")[0] == "/api/rabbit/dogodek":
+            return self._rabbit_objavi()
         if self.path.split("?")[0] != "/api/nacrt":
             self.send_error(404)
             return
@@ -337,6 +344,95 @@ class Obdelovalec(SimpleHTTPRequestHandler):
             telo = {"povezano": True, "koda": n.koda, "napaka": str(n), "polja": n.polja}
             status = {"NI_NAJDENO": 404, "NEZNAN_UKAZ": 404, "NEVELJAVEN_VNOS": 400}.get(n.koda, 502)
         self._poslji_json(json.dumps(telo, ensure_ascii=False).encode("utf-8"), status)
+
+    def _rabbit_objavi(self):
+        """POST /api/rabbit/dogodek {"tip": "trening.dodan|trening.izbrisan", "podatki": {...}}.
+
+        Zaledje dogodek samo objavi na izmenjavo trener.dogodki in takoj vrne 202 (sprejeto);
+        obdelava poteka asinhrono v storitvah (rabbit_storitve.py), rezultat pa pride
+        v brskalnik po toku /api/rabbit/tok.
+        """
+        try:
+            import rabbit
+        except ImportError:
+            return self._poslji_json(json.dumps({"napaka": "Manjka paket pika (pip install -r requirements.txt)"},
+                                                ensure_ascii=False).encode(), 501)
+        dolzina = min(int(self.headers.get("Content-Length", 0)), 100_000)
+        try:
+            zahtevek = json.loads(self.rfile.read(dolzina) or b"{}")
+        except ValueError:
+            zahtevek = None
+        tip = zahtevek.get("tip") if isinstance(zahtevek, dict) else None
+        vsebina = zahtevek.get("podatki") if isinstance(zahtevek, dict) else None
+        napaka = None
+        if tip not in rabbit.TIPI_UPORABNIKA:
+            napaka = f"tip: dovoljeno {sorted(rabbit.TIPI_UPORABNIKA)}"
+        elif not isinstance(vsebina, dict) or not isinstance(vsebina.get("id"), str) or not vsebina["id"]:
+            napaka = "podatki.id: neprazen niz"
+        elif tip == "trening.dodan" and not isinstance(vsebina.get("trening"), dict):
+            napaka = "podatki.trening: objekt"
+        if napaka:
+            return self._poslji_json(json.dumps({"napaka": napaka}, ensure_ascii=False).encode(), 400)
+        try:
+            with rabbit.Objavitelj("splet") as o:
+                dogodek = o.objavi(tip, vsebina)
+            telo, status = {"objavljeno": True, "dogodek": dogodek}, 202
+        except rabbit.VodiloNiNaVoljo as n:
+            telo, status = {"objavljeno": False, "napaka": str(n)}, 503
+        self._poslji_json(json.dumps(telo, ensure_ascii=False).encode("utf-8"), status)
+
+    def _rabbit_tok(self):
+        """GET /api/rabbit/tok: vsak odprt brskalnik dobi svojo začasno vrsto (exclusive, auto-delete),
+        vezano na vse dogodke ('#'); prejeta sporočila se posredujejo kot Server-Sent Events.
+        Vsaki 2 s se pošlje še stanje trajnih vrst (čakajoča sporočila, število naročnikov)."""
+        import time
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+        def dogodek(ime, podatki):
+            self.wfile.write(f"event: {ime}\ndata: {json.dumps(podatki, ensure_ascii=False)}\n\n".encode("utf-8"))
+            self.wfile.flush()
+
+        povezava = None
+        try:
+            self.wfile.write(b"retry: 3000\n\n")  # EventSource se ob prekinitvi poveže znova čez 3 s
+            import rabbit
+
+            povezava = rabbit.povezi(cas_povezave=1.5)
+            kanal = povezava.channel()
+            rabbit.pripravi_topologijo(kanal)
+            vrsta = kanal.queue_declare("", exclusive=True, auto_delete=True).method.queue
+            kanal.queue_bind(vrsta, rabbit.IZMENJAVA, routing_key="#")
+            dogodek("povezano", {"vrsta": vrsta, "izmenjava": rabbit.IZMENJAVA, "naslov": rabbit.NASLOV.split("@")[-1]})
+            dogodek("vrste", rabbit.stanje_vrst(kanal))
+            zadnje_stanje = time.monotonic()
+            for metoda, _lastnosti, telo in kanal.consume(vrsta, auto_ack=True, inactivity_timeout=0.5):
+                if metoda is not None:
+                    try:
+                        dogodek("sporocilo", {"kljuc": metoda.routing_key, **rabbit.preberi(telo)})
+                    except ValueError:
+                        pass
+                if time.monotonic() - zadnje_stanje >= 2:
+                    dogodek("vrste", rabbit.stanje_vrst(kanal))
+                    zadnje_stanje = time.monotonic()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass  # uporabnik je zaprl stran
+        except ImportError:
+            dogodek("napaka", {"napaka": "Manjka paket pika (pip install -r requirements.txt)"})
+        except Exception as n:  # VodiloNiNaVoljo, prekinjena povezava s posrednikom ...
+            try:
+                dogodek("napaka", {"napaka": str(n) or type(n).__name__})
+            except OSError:
+                pass
+        finally:
+            if povezava is not None and povezava.is_open:
+                try:
+                    povezava.close()
+                except Exception:
+                    pass
 
     def _poslji_json(self, telo, status):
         self.send_response(status)

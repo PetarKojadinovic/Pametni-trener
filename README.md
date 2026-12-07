@@ -33,6 +33,12 @@ cevi_streznik.py   strežniški proces: analiza treninga, posluša na \\.\pipe\P
 cevi_odjemalec.py  odjemalec cevi (ponovni poskusi, časovne omejitve) in konzola
 test_cevi.py       preizkusi analize in komunikacije po cevi
 web/cevi.html      obrazec za trening in prikaz analize, stanje povezave, vrsta čakajočih
+analitik.py        analiza treninga (1RM, rekordi, ACWR), skupna za cevi in RabbitMQ
+rabbit.py          dogodkovno vodilo: povezava, topologija, objava in branje dogodkov
+rabbit_storitve.py storitve na RabbitMQ: delavci analize, statistika, konzolni poslušalec
+test_rabbit.py     preizkusi obdelave dogodkov in (ob delujočem RabbitMQ) vodila
+web/rabbit.html    objava dogodkov in sprotni prikaz rezultatov (SSE)
+docker-compose.yml RabbitMQ z vmesnikom za upravljanje
 data/px/           zadnje prenesene datoteke PX (rezerva, če SI-STAT ni dosegljiv)
 primer_izhoda/
   filtrirano.json  primer izvoza v JSON
@@ -344,4 +350,94 @@ Preizkusi (strežnik teče v niti istega procesa na cevi z unikatnim imenom; pre
 
 ```
 python -m unittest -v test_cevi
+```
+
+## Dogodkovno vodilo RabbitMQ (`rabbit.py`, `rabbit_storitve.py`, `web/rabbit.html`)
+
+Komponente aplikacije si dogodke izmenjujejo asinhrono prek **RabbitMQ** (protokol AMQP 0-9-1, Python paket `pika`). Objavitelj dogodek pošlje na izmenjavo in ne čaka na obdelavo; ne ve, kdo bo dogodek prejel. Naročniki dogodke prejemajo iz svojih vrst in ne vedo, od kod so prišli.
+
+```
+brskalnik --POST /api/rabbit/dogodek--> odprti_podatki.py --trening.dodan / trening.izbrisan--> ┐
+                                                                                                │
+                                         izmenjava trener.dogodki (topic, trajna)  <────────────┘
+                                          │ trening.dodan        │ trening.*             │ #
+                                          ▼                      ▼                       ▼
+                                   vrsta trener.analiza   vrsta trener.statistika   začasna vrsta za vsak odprt zavihek
+                                          │ (prefetch=1)         │                       │
+                              delavci analize A, B, …    storitev statistika      odprti_podatki.py --SSE--> brskalnik
+                                          │                      │
+                                          └─ analiza.koncana / analiza.napaka, statistika.posodobljena ─> izmenjava
+```
+
+**Pojmi in topologija:**
+
+| Pojem | V projektu |
+|---|---|
+| povezava (connection) | `rabbit.povezi()`, naslov iz `PAMETNI_RABBIT` (privzeto `amqp://guest:guest@localhost:5672/`) |
+| kanal (channel) | en kanal na povezavo; objavitelj ima vklopljene potrditve objave (`confirm_delivery`) |
+| izmenjava (exchange) | `trener.dogodki`, tip **topic**: usmerja po vzorcu ključa (`trening.*`, `#`) |
+| vrsta (queue) | `trener.analiza` (ključ `trening.dodan`), `trener.statistika` (ključ `trening.*`), obe trajni; vsak zavihek brskalnika in konzolni poslušalec dobita začasno vrsto (`exclusive`, `auto_delete`), vezano na `#` |
+
+Uporabljena sta oba načina komunikacije:
+- **delovna vrsta (work queue)**: več delavcev analize bere isto vrsto `trener.analiza`. Posrednik jim sporočila deli izmenično (uravnoteženje obremenitve). Ker ima vsak `prefetch=1`, dobi delavec naslednje sporočilo šele, ko potrdi prejšnje. Hitrejši delavec zato obdela več sporočil in sporočila ne čakajo na počasnejšega;
+- **objava/naročnina (publish/subscribe)**: isti dogodek `trening.dodan` dobijo delavci analize, storitev statistike in vsi odprti zavihki, vsak v svoji vrsti.
+
+**Dogodki** (ovojnica JSON; tip je hkrati usmerjevalni ključ):
+
+```json
+{"id": "586c5a7479ac", "tip": "trening.dodan", "cas": "2026-12-07T17:35:06.719", "vir": "splet",
+ "podatki": {"id": "n1yp3ouy", "trening": {"uporabnik_id": "u01", "datum": "2026-12-07", "trajanje_min": 60,
+             "obcutek": 7, "vaje": [{"vaja_id": "v01", "serije": [{"ponovitve": 5, "teza": 100}]}]}}}
+```
+
+| Tip | Objavi | Prejme | Vsebina |
+|---|---|---|---|
+| `trening.dodan` | stran (gumb »Objavi trening«) | analiza, statistika, zavihki | trening s serijami (oblika kot pri cevi) |
+| `trening.izbrisan` | stran (gumb »Izbriši«) | statistika, zavihki | ID treninga |
+| `analiza.koncana` | delavec analize | zavihki | 1RM in rekordi po vajah, volumen, skladnost s ciljem, ACWR, priporočila, ime delavca, čas obdelave |
+| `analiza.napaka` | delavec analize | zavihki | koda in seznam napačnih polj (npr. RPE izven 1–10) |
+| `statistika.posodobljena` | storitev statistike | zavihki | seštevki po uporabnikih in skupaj |
+
+Analiza uporablja isti modul kot strežnik cevi (`analitik.py`). Delavcev je lahko več, zato analiza ne spreminja zgodovine (`shrani=false`).
+
+**Zanesljivost:**
+- izmenjava, vrste in sporočila so trajni (`durable`, `delivery_mode=2`) in preživijo ponovni zagon posrednika;
+- objava z **publisher confirms**: zaledje vrne 202 šele, ko posrednik sprejme sporočilo. Če RabbitMQ ni dosegljiv, vrne 503;
+- delavec sporočilo potrdi (`basic_ack`) šele po obdelavi in objavi rezultata. Če se delavec ustavi med obdelavo, posrednik sporočilo vrne v vrsto in ga dobi drug delavec. Neveljavno sporočilo se zavrže (`basic_nack`, brez vračanja v vrsto);
+- dostava je *vsaj enkrat*, zato je statistika idempotentna: ponovno dostavljen dogodek z istim ID-jem treninga ne spremeni seštevkov;
+- če delavca ni, dogodki počakajo v vrsti in se obdelajo, ko se delavec zažene. Delavci in stran se ob izpadu posrednika sami znova povežejo (delavec vsaki 2 s, `EventSource` vsake 3 s).
+
+**Stran `web/rabbit.html`:** obrazec za trening (uporabnik, datum, trajanje, RPE, poljubno vaj) in gumb »Objavi 6 naključnih«, ki pokaže porazdelitev med delavce. Stran prek Server-Sent Events (`/api/rabbit/tok`) prejema vsa sporočila z vodila in brez osveževanja sproti:
+- doda vrstico treninga, ko pride `trening.dodan`;
+- ob `analiza.koncana` izpolni analizo (kateri delavec, čas obdelave, volumen, skladnost, rekordi);
+- ob `trening.izbrisan` odstrani vrstico;
+- ob `statistika.posodobljena` posodobi seštevke.
+
+Prikazuje tudi stanje vrst (čakajoča sporočila, število naročnikov), števec obdelanih sporočil po delavcih in dnevnik vseh sporočil. Seznam treningov se gradi samo iz dogodkov. Če stran odpremo v dveh zavihkih, se trening, dodan v enem, takoj prikaže v obeh.
+
+Zagon (Docker; vsak ukaz v svojem terminalu):
+
+```
+docker compose up -d                                       # RabbitMQ, upravljanje na http://localhost:15672 (guest/guest)
+pip install -r requirements.txt
+python rabbit_storitve.py analiza --ime A
+python rabbit_storitve.py analiza --ime B --zakasnitev 1500  # počasnejši delavec
+python rabbit_storitve.py statistika
+python odprti_podatki.py                                     # nato http://localhost:8000/rabbit.html
+```
+
+Brez Dockerja lahko namestimo RabbitMQ za Windows (https://www.rabbitmq.com/docs/install-windows) z enakimi privzetimi nastavitvami.
+
+Konzola:
+
+```
+python rabbit_storitve.py poslusaj                   # izpis vseh dogodkov na vodilu
+python rabbit_storitve.py poslusaj --kljuc "analiza.*"
+python rabbit_storitve.py primer                     # objavi primer treninga brez brskalnika
+```
+
+Preizkusi: obdelava dogodkov in idempotentnost statistike se preverijo brez posrednika. Ob delujočem RabbitMQ se preverijo še asinhrona obdelava, uravnoteženje med počasnim in hitrim delavcem s `prefetch=1` in čakanje sporočila v vrsti brez delavca. Delavci pri tem tečejo v nitih.
+
+```
+python -m unittest -v test_rabbit
 ```

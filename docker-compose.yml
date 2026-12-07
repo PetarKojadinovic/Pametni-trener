@@ -1,0 +1,19 @@
+# RabbitMQ za Pametni trener: AMQP na 5672, spletni vmesnik za upravljanje na http://localhost:15672 (guest/guest)
+services:
+  rabbitmq:
+    image: rabbitmq:4-management
+    container_name: pametni-rabbitmq
+    hostname: pametni-rabbitmq   # ime vozlišča ostane enako, zato trajne vrste preživijo ponovni zagon
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rabbitmq-podatki:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  rabbitmq-podatki:

@@ -4,3 +4,4 @@ anthropic>=2.4
 grpcio>=1.85
 grpcio-tools>=1.85
 pywin32>=306; sys_platform == "win32"
+pika>=1.3
